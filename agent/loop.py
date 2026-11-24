@@ -538,6 +538,13 @@ def run_agent_task(
     pending_zoom: str | None = None
 
     with MacCUA(auto_start=True) as mac:
+        # Baseline: if the clipboard changes during the run, the change itself
+        # is task output — valid verifier evidence even when no labelled
+        # clipboard action was recorded (e.g. a coordinate click on a Copy menu).
+        try:
+            baseline_clip: str | None = mac.clipboard_get()
+        except Exception:
+            baseline_clip = None
         for step in range(max_steps):
             ks = mac.status().get("kill_switch") or {}
             if ks.get("tripped"):
@@ -663,8 +670,9 @@ def run_agent_task(
                             obs2 = mac.observe(mode="fast", save_screenshot=str(shot_path) if vision else None)
                             clip = ""
                             try:
-                                if task_touched_clipboard(trace, goal):
-                                    clip = mac.clipboard_get()
+                                cur_clip = mac.clipboard_get()
+                                if task_touched_clipboard(trace, goal) or (baseline_clip is not None and cur_clip != baseline_clip):
+                                    clip = cur_clip
                             except Exception:
                                 clip = ""
                             v_img: str | None = None
