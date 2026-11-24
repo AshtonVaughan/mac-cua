@@ -387,9 +387,19 @@ print(json.dumps({{"train": res, "rollout": {{"steps": roll["steps"], "avg_obs_m
         time.sleep(0.45)
         mac.focus("TextEdit")
         time.sleep(0.25)
-        if te_win:
-            mac.click(x=te_win["x"] + te_win["w"] // 2, y=te_win["y"] + te_win["h"] // 2, use_ax=False)
+
+        def click_textedit_area() -> None:
+            # Click the AXTextArea by ref: a raw center-of-window click can hit
+            # an overlapping window of another app and hand IT the focus.
+            els = mac.observe(mode="ax_only", app="TextEdit").get("elements") or []
+            ta = next((e for e in els if e.get("role") == "AXTextArea"), None)
+            if ta:
+                mac.click(ref=str(ta["ref"]), use_ax=True)
+            elif te_win:
+                mac.click(x=te_win["x"] + te_win["w"] // 2, y=te_win["y"] + te_win["h"] // 2, use_ax=False)
             time.sleep(0.15)
+
+        click_textedit_area()
         mac.type(tricky, delay_ms=6)
         time.sleep(0.25)
         mac.key("cmd+a")
@@ -410,9 +420,7 @@ print(json.dumps({{"train": res, "rollout": {{"steps": roll["steps"], "avg_obs_m
         mac.key("cmd+q"); time.sleep(0.25)
 
         mac.focus("TextEdit"); time.sleep(0.35)
-        if te_win:
-            mac.click(x=te_win["x"] + te_win["w"] // 2, y=te_win["y"] + te_win["h"] // 2, use_ax=False)
-            time.sleep(0.12)
+        click_textedit_area()
         mac.key("cmd+down"); time.sleep(0.08)
         mac.type(" => ", delay_ms=6); mac.key("cmd+v")
         time.sleep(0.25)
