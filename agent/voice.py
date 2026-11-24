@@ -39,6 +39,10 @@ class MicUnavailable(Exception):
     """The microphone could not be opened — a fatal condition, not silence."""
 
 
+_YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "affirmative", "please"}
+_YES_PHRASES = ("go ahead", "do it", "run it", "go for it", "sounds good", "looks good")
+
+
 ROUTER_PROMPT = """You are the front-door router for a voice assistant that can both chat and operate this Mac.
 Given the user's spoken utterance and the recent conversation, reply with STRICTLY ONE valid JSON object:
 
@@ -67,6 +71,7 @@ class VoiceAssistant:
         max_steps: int = 50,
         record: bool = False,
         speak: bool = True,
+        confirm_tasks: bool = True,
     ) -> None:
         self.whisper_repo = whisper_repo
         self.voice = voice
@@ -74,6 +79,9 @@ class VoiceAssistant:
         self.max_steps = max_steps
         self.record = record
         self.speak_enabled = speak
+        # Hands-free mode cannot tell the operator from ambient speech, so a
+        # task never runs on a bare utterance — it asks for a spoken "yes".
+        self.confirm_tasks = confirm_tasks
         self.history: list[dict[str, str]] = []
 
         disc = discover_providers()
@@ -227,6 +235,20 @@ class VoiceAssistant:
             return {"mode": "chat", "answer": raw.strip()[:400] or "I didn't understand that."}
         return obj
 
+    def _confirm_goal(self, goal: str) -> bool:
+        """Ask for a spoken yes before running a hands-free task."""
+        self.say(f'Should I run: {goal}? Say "yes" to confirm.')
+        audio = self._record_auto()
+        if audio is None or audio.size == 0:
+            print("[voice] (no confirmation heard)", flush=True)
+            return False
+        resp = self.transcribe(audio).lower().strip()
+        if not resp:
+            return False
+        print(f"\033[93m[you]\033[0m {resp}", flush=True)
+        words = {w.strip(".,!?;:") for w in resp.split()}
+        return bool(words & _YES_WORDS) or any(p in resp for p in _YES_PHRASES)
+
     def run_task(self, goal: str) -> dict[str, Any]:
         record_dir = None
         if self.record:
@@ -241,7 +263,7 @@ class VoiceAssistant:
             record_dir=record_dir,
         )
 
-    def handle_utterance(self, text: str) -> bool:
+    def handle_utterance(self, text: str, *, confirm_task: Any = None) -> bool:
         """Route + act on one utterance. Returns False when the session should end."""
         print(f"\033[93m[you]\033[0m {text}", flush=True)
         r = self.route(text)
@@ -251,6 +273,9 @@ class VoiceAssistant:
             return False
         if mode == "task":
             goal = str(r.get("goal") or text).strip()
+            if confirm_task is not None and not confirm_task(goal):
+                self.say("Okay, skipped that.")
+                return True
             self.say("On it.")
             res = self.run_task(goal)
             # The pilot converts SIGINT into a graceful "interrupted" result
@@ -278,6 +303,9 @@ class VoiceAssistant:
 
     def serve(self, ptt: bool = False) -> int:
         self.say("Voice assistant ready. Talk to me.")
+        # Push-to-talk is already an explicit operator action; hands-free needs
+        # a spoken confirmation before any task touches the desktop.
+        confirm = self._confirm_goal if (not ptt and self.confirm_tasks) else None
         while True:
             try:
                 audio = self._record_push_to_talk() if ptt else self._record_auto()
@@ -294,7 +322,7 @@ class VoiceAssistant:
                 print("[voice] (nothing heard)", flush=True)
                 continue
             try:
-                if not self.handle_utterance(text):
+                if not self.handle_utterance(text, confirm_task=confirm):
                     break
             except KeyboardInterrupt:
                 break
@@ -317,6 +345,8 @@ def main() -> int:
     ap.add_argument("--max-steps", type=int, default=50)
     ap.add_argument("--record", action="store_true", help="Record each task run into ~/.mac-cua/datasets")
     ap.add_argument("--no-speak", action="store_true", help="Print replies instead of speaking them")
+    ap.add_argument("--no-confirm", action="store_true",
+                    help="Run hands-free tasks without a spoken confirmation (less safe)")
     args = ap.parse_args()
 
     va = VoiceAssistant(
@@ -328,6 +358,7 @@ def main() -> int:
         max_steps=args.max_steps,
         record=args.record,
         speak=not args.no_speak,
+        confirm_tasks=not args.no_confirm,
     )
     if args.text is not None:
         return 0 if va.handle_utterance(args.text) else 0
