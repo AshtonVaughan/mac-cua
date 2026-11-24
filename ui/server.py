@@ -404,6 +404,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 max_steps = int(body.get("max_steps") or 12)
                 timeout_s = float(body.get("timeout_s") or 300)
                 vision = bool(body.get("vision", False))
+                record = bool(body.get("record", False))
                 base_url = str(body.get("base_url") or "").strip()
                 api_key = str(body.get("api_key") or "").strip()
                 cmd = [
@@ -416,6 +417,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     cmd += ["--model", model]
                 if vision:
                     cmd.append("--vision")
+                if record:
+                    cmd.append("--record")
                 if base_url:
                     cmd += ["--base-url", base_url]
                 env = dict(os.environ)

@@ -312,6 +312,9 @@
             <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer;">
               <input type="checkbox" id="chkAgentVision" /> Attach PNG Screenshot (VLM Vision Mode)
             </label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:11px;margin-top:4px;">
+              <input type="checkbox" id="chkAgentRecord" /> Record run as MLX training episode (~/.mac-cua/datasets)
+            </label>
             <div class="btn-row">
               <button class="primary sm" id="btnRunAgent" style="flex:1">Run Task Live</button>
               <button class="sm danger" id="btnStopAgent">Stop</button>
@@ -1286,6 +1289,7 @@ $("btnRunAgent").onclick = async () => {
     base_url: $("txtAgentBaseUrl").value.trim(),
     max_steps: Number($("agentMaxSteps").value || 12),
     vision: $("chkAgentVision").checked,
+    record: $("chkAgentRecord").checked,
     mode: $("selMode").value === "tiled" ? "tiled" : "fast",
   });
   if (!r.ok) { $("agentOut").textContent = r.error || "Failed to launch agent"; return; }
