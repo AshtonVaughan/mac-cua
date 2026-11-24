@@ -103,8 +103,11 @@ def _exec_expert(mac: MacCUA, act: dict[str, Any]) -> tuple[str, Any]:
         if atype == "key":
             return atype, mac.key(str(act.get("combo") or ""))
         if atype == "type":
-            return atype, mac.type(str(act.get("text") or ""),
-                                   press_enter=bool(act.get("press_enter")))
+            kw: dict[str, Any] = {"press_enter": bool(act.get("press_enter"))}
+            for k in ("ref", "cell", "x", "y", "clear"):
+                if act.get(k) is not None:
+                    kw[k] = act[k]
+            return atype, mac.type(str(act.get("text") or ""), **kw)
         if atype == "scroll":
             return atype, mac.scroll(dx=int(act.get("dx", 0) or 0), dy=int(act.get("dy", 0) or 0))
         if atype == "focus":
