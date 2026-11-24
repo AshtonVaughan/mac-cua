@@ -91,8 +91,9 @@ def quit_app(name: str, battery_docs_ok: bool = False) -> None:
 
 
 def _only_battery_docs(name: str) -> bool:
-    """True only when EVERY modified document contains a 'battery' marker —
-    one battery doc must not green-light discarding a user's unsaved doc."""
+    """True only when EVERY modified document is battery litter — every
+    non-empty line containing the 'battery' marker. A user doc the pilot
+    typed 'battery-' into still has unmarked lines, so it stays protected."""
     try:
         probe = subprocess.run(
             ["osascript", "-e",
@@ -101,7 +102,11 @@ def _only_battery_docs(name: str) -> bool:
              f'tell application "{name}"\n'
              f'  repeat with d in (documents whose modified is true)\n'
              f'    set n to n + 1\n'
-             f'    if (text of d) contains "battery" then set b to b + 1\n'
+             f'    set allMarked to true\n'
+             f'    repeat with p in (paragraphs of (text of d))\n'
+             f'      if (p is not "") and (p does not contain "battery") then set allMarked to false\n'
+             f'    end repeat\n'
+             f'    if allMarked then set b to b + 1\n'
              f'  end repeat\n'
              f'end tell\n'
              f'return (n as string) & "/" & (b as string)'],
