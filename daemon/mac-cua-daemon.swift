@@ -2655,6 +2655,11 @@ final class ANEFuseEngine: @unchecked Sendable {
             for e in axList {
                 if let p = e.pid { refCacheAxFrameByPid[p] = frameSeq }
             }
+            // A quit app can never be re-covered — expire its refs now or they
+            // stay clickable at dead coordinates forever.
+            for p in refCacheAxFrameByPid.keys where NSRunningApplication(processIdentifier: p) == nil {
+                refCacheAxFrameByPid[p] = frameSeq
+            }
             refLock.unlock()
         }
 
