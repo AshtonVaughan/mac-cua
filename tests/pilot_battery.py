@@ -141,6 +141,7 @@ def main() -> int:
     # O_NOFOLLOW + 0600: a planted symlink at the default /tmp path can't
     # redirect the write over another file, and other users can't read it.
     fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)  # tighten an existing file left readable by an older run
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(report, indent=2))
     print(f"\n=== BATTERY: {passed_n}/{len(results)} ({report['completion_rate']:.0%}) -> {args.out}")
