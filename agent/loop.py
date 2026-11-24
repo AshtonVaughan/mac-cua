@@ -1075,7 +1075,7 @@ def main() -> int:
     ap.add_argument("--status-file", default=None)
     ap.add_argument("--trace-file", default=None, help="Persist the full result incl. every step's trace to this JSON path")
     ap.add_argument("--record-dir", default=None, help="Record the run as a Shadow Recorder episode (steps.jsonl + meta.json) for MLX training")
-    ap.add_argument("--record", action="store_true", help="Auto-record into ~/.mac-cua/episodes/<ts>-<slug> so every pilot run feeds the training corpus")
+    ap.add_argument("--record", action="store_true", help="Auto-record into ~/.mac-cua/datasets/<ts>-<slug> so every pilot run feeds the default training corpus")
     ap.add_argument("--timeout", type=float, default=300.0, help="Wall-clock budget in seconds (0 = unlimited)")
     ap.add_argument("--no-verify", action="store_true", help="Accept 'done' without independent completion verification")
     ap.add_argument("--no-reflect", action="store_true", help="Disable LLM coach calls when the loop gets stuck")
@@ -1090,7 +1090,7 @@ def main() -> int:
     record_dir = Path(args.record_dir) if args.record_dir else None
     if args.record and record_dir is None:
         slug = re.sub(r"[^a-z0-9]+", "-", args.goal.lower())[:40].strip("-") or "task"
-        record_dir = Path.home() / ".mac-cua" / "episodes" / f"{int(time.time())}-{slug}"
+        record_dir = Path.home() / ".mac-cua" / "datasets" / f"{int(time.time())}-{slug}"
 
     res = run_agent_task(
         args.goal,

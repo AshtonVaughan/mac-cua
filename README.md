@@ -123,6 +123,8 @@ mac-cua run-policy --model my_policy --max-steps 20           # Safe dry-run pre
 mac-cua run-policy --model my_policy --max-steps 20 --live    # Live closed-loop actuation
 ```
 
+The cloud pilot records its own runs too — `mac-cua agent "goal" --record` (or `--record-dir <dir>`, or `record_dir` on `cua_task`) writes each run as a training episode under `~/.mac-cua/datasets/<ts>-<slug>` — the default directory `mac-cua train` reads, so every pilot run grows the corpus with zero extra flags. `run-policy --app <name>` focuses the app the policy was trained on before stepping.
+
 ### Safety & Optional Login Auto-Start
 * **OS Hardware Kill Switch:** Press **`Ctrl+Opt+Cmd+Esc`** anytime (or jerk the mouse `> 280 px` during a batch, or click **Kill Switch** in Studio / Menu Bar) to immediately abort in-flight batches and lock all actuation RPCs (`423 Locked`) until reset.
 * **Protected App Denylist:** Keychain Access, Passwords, 1Password, Bitwarden, LastPass, KeePassXC, and Wallet are blocked from focus, observation, actuation, and recording.
