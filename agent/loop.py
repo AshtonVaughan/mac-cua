@@ -739,19 +739,29 @@ def run_agent_task(
             if deadline is not None and time.time() > deadline:
                 stop_reason = "timeout"
                 break
-            ks = mac.status().get("kill_switch") or {}
+            try:
+                ks = mac.status().get("kill_switch") or {}
+            except Exception as exc:
+                stop_reason = f"daemon_error: {exc}"
+                run_error = str(exc)
+                break
             if ks.get("tripped"):
                 stop_reason = f"kill_switch: {ks.get('reason', '')}"
                 break
 
             t_obs0 = time.perf_counter()
-            obs = mac.observe(
-                mode="fast" if pending_zoom else mode,
-                cell=pending_zoom,
-                save_screenshot=str(shot_path) if vision else None,
-                include_embeddings=record,
-                include_grid_tensor=record,
-            )
+            try:
+                obs = mac.observe(
+                    mode="fast" if pending_zoom else mode,
+                    cell=pending_zoom,
+                    save_screenshot=str(shot_path) if vision else None,
+                    include_embeddings=record,
+                    include_grid_tensor=record,
+                )
+            except Exception as exc:
+                stop_reason = f"daemon_error: {exc}"
+                run_error = str(exc)
+                break
             obs_ms = round((time.perf_counter() - t_obs0) * 1000, 1)
             used_zoom = pending_zoom
             pending_zoom = None
@@ -859,9 +869,20 @@ def run_agent_task(
                 plan = [str(p)[:120] for p in act["plan"]][:12]
 
             # Re-check kill switch + stop signal right after the LLM wait,
-            # before touching mouse/keyboard. The stop flag is checked LAST so
-            # a Stop landing during the status RPC can't dispatch the action.
-            ks = mac.status().get("kill_switch") or {}
+            # before touching mouse/keyboard. The stop flag is checked first
+            # (a pending Stop shouldn't need a daemon query at all) and again
+            # last, so a Stop landing during the status RPC can't dispatch.
+            if stop_req["requested"]:
+                stop_reason = "interrupted"
+                break
+            try:
+                ks = mac.status().get("kill_switch") or {}
+            except Exception as exc:
+                # Daemon gone mid-run — never dispatch blindly, and fall
+                # through to teardown so the episode/trace are still saved.
+                stop_reason = f"daemon_error: {exc}"
+                run_error = str(exc)
+                break
             if ks.get("tripped"):
                 stop_reason = f"kill_switch: {ks.get('reason', '')}"
                 break
