@@ -3598,6 +3598,12 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             throw NSError(domain: "MacCUA", code: 400, userInfo: [NSLocalizedDescriptionKey: "wait_for requires a condition: ref_gone, ref_present, text, text_gone, or app"])
         }
         let t0 = nowMs()
+        // The poll observe is full-screen, so it rewrites the grid's origin
+        // bounds — after a window/zoom-scoped observe the caller's next cell
+        // click would silently land on the display grid instead. Restore the
+        // caller's grid context when the wait returns.
+        let savedGridBounds = engine.lastGridOriginBounds
+        defer { engine.lastGridOriginBounds = savedGridBounds }
         while true {
             let (tripped, reason) = engine.killSwitch.isTripped()
             if tripped {
