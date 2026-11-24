@@ -3587,7 +3587,10 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             if tripped {
                 return ["ok": false, "met": false, "error": "kill switch tripped during wait_for: \(reason)", "kill_switch": true]
             }
-            let obs = try engine.observe(["mode": "fast", "classify_icons": false, "include_state_hash": false])
+            // Icon classification must stay on: icon-only refs are elements
+            // too, and skipping it would both blind ref_gone/ref_present to
+            // them and leave them un-seen so they go stale mid-wait.
+            let obs = try engine.observe(["mode": "fast", "classify_icons": true, "include_state_hash": false])
             let elems = (obs["elements"] as? [[String: Any]]) ?? []
             var met = true
             if let want = wantRefGone {
