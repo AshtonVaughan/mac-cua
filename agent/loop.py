@@ -504,12 +504,17 @@ def _dataset_point(res: Any) -> tuple[float, float] | None:
     return None
 
 
-def _to_dataset_action(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
-                       atype: str) -> dict[str, Any] | None:
-    """Translate a pilot action into the Shadow Recorder's `action` dict form
+def _result_ok(res: Any) -> bool:
+    return not (isinstance(res, dict) and (res.get("error") or res.get("ok") is False))
+
+
+def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
+                        atype: str) -> list[dict[str, Any]]:
+    """Translate a pilot action into Shadow Recorder `action` dicts
     (ml/dataset.py ACTION_TYPES): click/right_click/double_click/scroll/key/done.
-    Non-physical pilot actions (apps/clipboard/focus/wait/teach_icon) return None
-    and are skipped — the dataset has no type for them."""
+    Non-physical actions (apps/clipboard/focus/wait/teach_icon) and actions
+    whose execution failed are dropped — a failed press must never become a
+    training label."""
     bounds = obs.get("bounds") or {}
     bw = max(1.0, float(bounds.get("w") or 1))
     bh = max(1.0, float(bounds.get("h") or 1))
@@ -529,10 +534,29 @@ def _to_dataset_action(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
                         float(box.get("cy", float(box.get("y", 0)) + float(box.get("h", 0)) / 2)))
         return None
 
+    def act_point() -> tuple[float, float] | None:
+        if act.get("x") is not None and act.get("y") is not None:
+            return float(act["x"]), float(act["y"])
+        return None
+
+    if atype == "batch":
+        results = (exec_res.get("results") or []) if isinstance(exec_res, dict) else []
+        out: list[dict[str, Any]] = []
+        for i, sub in enumerate(act.get("actions") or []):
+            if not isinstance(sub, dict):
+                continue
+            res_i = results[i] if i < len(results) else {}
+            sub_t = str(sub.get("op") or sub.get("action") or "").lower()
+            out.extend(_to_dataset_actions({**sub, "action": sub_t}, res_i, obs, sub_t))
+        return out
+
+    if atype != "done" and not _result_ok(exec_res):
+        return []
+
     if atype in ("click", "click_cell", "click_and_verify"):
-        pt = _dataset_point(exec_res) or ref_center()
+        pt = _dataset_point(exec_res) or act_point() or ref_center()
         if pt is None:
-            return None
+            return []
         button = str(act.get("button") or "left").lower()
         clicks = int(act.get("clicks", 1) or 1)
         if button == "right":
@@ -542,35 +566,32 @@ def _to_dataset_action(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
         else:
             dtype = "click"
         nx, ny = norm(*pt)
-        return {"type": dtype, "norm_x": nx, "norm_y": ny, "x": int(pt[0]), "y": int(pt[1])}
+        return [{"type": dtype, "norm_x": nx, "norm_y": ny, "x": int(pt[0]), "y": int(pt[1])}]
     if atype == "key":
         combo = str(act.get("combo") or "").lower()
         parts = [p for p in combo.split("+") if p]
         mods = [m for m in (_MOD_ALIASES.get(p) for p in parts[:-1]) if m]
-        return {"type": "key", "key_name": (parts[-1] if parts else combo) or "unknown",
-                "modifiers": mods}
+        return [{"type": "key", "key_name": (parts[-1] if parts else combo) or "unknown",
+                 "modifiers": mods}]
     if atype == "type":
-        # No 'type' in ACTION_TYPES — a key action carrying the text as `char`
-        # is the closest the recorder schema can express.
-        return {"type": "key", "char": str(act.get("text") or "")}
+        text = str(act.get("text") or "")
+        if not text:
+            return []
+        # ACTION_TYPES has no 'type' — emit one 'key' action per character,
+        # exactly the keystrokes a CGEventTap recording produces (replayable).
+        acts = [{"type": "key", "char": ch} for ch in text]
+        if act.get("press_enter"):
+            acts.append({"type": "key", "key_name": "return"})
+        return acts
     if atype == "scroll":
-        pt = _dataset_point(exec_res) or ref_center() or (bx + bw / 2, by + bh / 2)
+        pt = _dataset_point(exec_res) or act_point() or ref_center() or (bx + bw / 2, by + bh / 2)
         nx, ny = norm(*pt)
-        return {"type": "scroll", "norm_x": nx, "norm_y": ny,
-                "scroll_dx": float(act.get("dx", 0) or 0),
-                "scroll_dy": float(act.get("dy", 0) or 0)}
-    if atype == "batch":
-        for sub in (act.get("actions") or []):
-            if not isinstance(sub, dict):
-                continue
-            sub_t = str(sub.get("op") or sub.get("action") or "").lower()
-            d = _to_dataset_action({**sub, "action": sub_t}, exec_res, obs, sub_t)
-            if d is not None:
-                return d
-        return None
+        return [{"type": "scroll", "norm_x": nx, "norm_y": ny,
+                 "scroll_dx": float(act.get("dx", 0) or 0),
+                 "scroll_dy": float(act.get("dy", 0) or 0)}]
     if atype == "done":
-        return {"type": "done"}
-    return None
+        return [{"type": "done"}]
+    return []
 
 
 def run_agent_task(
@@ -667,25 +688,23 @@ def run_agent_task(
     def record_step(act: dict[str, Any], exec_res: Any, obs: dict[str, Any], atype: str) -> None:
         if not record:
             return
-        d_act = _to_dataset_action(act, exec_res, obs, atype)
-        if d_act is None:
-            return
-        gshape = obs.get("grid_tensor_shape") or []
-        app = obs.get("app")
-        recorded_steps.append({
-            "step": len(recorded_steps),
-            "app": app.get("name") if isinstance(app, dict) else str(app or ""),
-            "bundle_id": str(obs.get("bundle_id") or (app.get("bundle_id") if isinstance(app, dict) else "") or ""),
-            "bounds": obs.get("bounds") or {},
-            "grid": {"cols": int(gshape[1]) if len(gshape) > 1 else 24,
-                     "rows": int(gshape[0]) if gshape else 14,
-                     "micro_sub": 5},
-            "element_count": len(obs.get("elements") or []),
-            "action": d_act,
-            "state_embedding": obs.get("state_embedding") or [],
-            "grid_tensor_shape": gshape,
-            "grid_tensor": obs.get("grid_tensor") or [],
-        })
+        for d_act in _to_dataset_actions(act, exec_res, obs, atype):
+            gshape = obs.get("grid_tensor_shape") or []
+            app = obs.get("app")
+            recorded_steps.append({
+                "step": len(recorded_steps),
+                "app": app.get("name") if isinstance(app, dict) else str(app or ""),
+                "bundle_id": str(obs.get("bundle_id") or (app.get("bundle_id") if isinstance(app, dict) else "") or ""),
+                "bounds": obs.get("bounds") or {},
+                "grid": {"cols": int(gshape[1]) if len(gshape) > 1 else 24,
+                         "rows": int(gshape[0]) if gshape else 14,
+                         "micro_sub": 5},
+                "element_count": len(obs.get("elements") or []),
+                "action": d_act,
+                "state_embedding": obs.get("state_embedding") or [],
+                "grid_tensor_shape": gshape,
+                "grid_tensor": obs.get("grid_tensor") or [],
+            })
 
     t_start = time.time()
     deadline = t_start + time_budget_s if time_budget_s and time_budget_s > 0 else None
@@ -1003,10 +1022,24 @@ def run_agent_task(
             meta = {"task": goal, "source": "pilot", "provider": provider,
                     "model": model, "ok": result["ok"],
                     "stop_reason": stop_reason, "steps": len(recorded_steps)}
-            with (record_dir / "steps.jsonl").open("w", encoding="utf-8") as f:
-                for s in recorded_steps:
-                    f.write(json.dumps(s) + "\n")
-            (record_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            # Atomic temp+rename at mode 0600: a planted steps.jsonl symlink
+            # can't redirect the write outside record_dir, and typed text in
+            # the episode stays readable by the owner only.
+            def _write_episode_file(name: str, text: str) -> None:
+                tmp_fd, tmp_name = tempfile.mkstemp(
+                    dir=str(record_dir), prefix=name + ".", suffix=".tmp")
+                try:
+                    os.fchmod(tmp_fd, 0o600)
+                    with os.fdopen(tmp_fd, "w") as f:
+                        f.write(text)
+                    os.replace(tmp_name, str(record_dir / name))
+                except Exception:
+                    Path(tmp_name).unlink(missing_ok=True)
+                    raise
+
+            _write_episode_file(
+                "steps.jsonl", "".join(json.dumps(s) + "\n" for s in recorded_steps))
+            _write_episode_file("meta.json", json.dumps(meta, indent=2))
         except Exception:
             pass  # recording is best-effort; never fail a completed task
         result["recorded_episode"] = str(record_dir)
