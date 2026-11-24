@@ -150,20 +150,24 @@ def result_indicates_change(res: Any) -> bool:
 def task_touched_clipboard(trace: list[dict[str, Any]], goal: str) -> bool:
     """Only relevant clipboard content may be sent to a cloud verifier — never
     unrelated text the user copied before the task."""
-    if re.search(r"clipboard|copy|paste", goal, re.IGNORECASE):
+    if re.search(r"clipboard|copy|paste|\bcut\b", goal, re.IGNORECASE):
         return True
-    combos = ("cmd+c", "cmd+v", "cmd+x")
+    combos = ("cmd+c", "cmd+v", "cmd+x", "ctrl+c", "ctrl+v", "ctrl+x")
+
+    def norm_combo(v: Any) -> str:
+        return str(v or "").lower().replace("command", "cmd").replace("control", "ctrl")
+
     for t in trace:
         act = t.get("action") or {}
-        if act.get("action") in ("clipboard_get", "clipboard_set"):
+        if act.get("action") in ("clipboard_get", "clipboard_set", "clipboard"):
             return True
-        if any(c in str(act.get("combo") or "").lower() for c in combos):
+        if any(c in norm_combo(act.get("combo")) for c in combos):
             return True
         for sub in act.get("actions") or []:
             if isinstance(sub, dict):
-                if sub.get("op") in ("clipboard_get", "clipboard_set"):
+                if sub.get("op") in ("clipboard_get", "clipboard_set", "clipboard"):
                     return True
-                if any(c in str(sub.get("combo") or "").lower() for c in combos):
+                if any(c in norm_combo(sub.get("combo")) for c in combos):
                     return True
     return False
 
