@@ -289,6 +289,11 @@ class VoiceAssistant:
             goal = str(r.get("goal") or text).strip()
             if confirm_task is not None and not confirm_task(goal):
                 self.say("Okay, skipped that.")
+                # Keep the declined proposal in history so a later "actually,
+                # do that" can still resolve what "that" was.
+                self.history.append({"role": "user", "content": text})
+                self.history.append({"role": "assistant", "content":
+                                     f"[declined task: {goal}]"})
                 return True
             self.say("On it.")
             res = self.run_task(goal)
