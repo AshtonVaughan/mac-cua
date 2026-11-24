@@ -283,9 +283,16 @@ def run_dagger(*, model_dir: Path, goal: str, task: str | None, provider: str,
             "expert_calls": expert_calls}
     if recorded:
         record_dir.mkdir(parents=True, exist_ok=True)
-        (record_dir / "steps.jsonl").write_text(
-            "".join(json.dumps(s) + "\n" for s in recorded), encoding="utf-8")
-        (record_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        # Episode files hold goal text + whatever the expert typed — mode
+        # 0600 like the pilot's own recordings (SEC: shared dirs).
+        for fname, payload in (
+            ("steps.jsonl", "".join(json.dumps(s) + "\n" for s in recorded)),
+            ("meta.json", json.dumps(meta, indent=2)),
+        ):
+            fp = record_dir / fname
+            fd = os.open(str(fp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
     return {"ok": meta["ok"], "stop_reason": stop_reason, "recorded_steps": len(recorded),
             "expert_calls": expert_calls, "episode": str(record_dir) if recorded else None,
             "trace": trace}
