@@ -67,6 +67,12 @@ def quit_app(name: str) -> None:
 
 def reset_calculator() -> None:
     quit_app("Calculator")
+    # A dying Calculator rewrites its saved state on termination — wait for
+    # the exit before deleting it or the old expression comes straight back.
+    for _ in range(30):
+        if subprocess.run(["pgrep", "-x", "Calculator"], capture_output=True).returncode != 0:
+            break
+        time.sleep(0.1)
     subprocess.run(["rm", "-rf", str(CALC_STATE)], capture_output=True)
 
 
@@ -146,7 +152,8 @@ def main() -> int:
         r = run_agent_task(
             t["goal"], provider=args.provider, model=args.model,
             max_steps=args.max_steps, vision=args.vision,
-            record_dir=Path(args.record_dir) / t["id"] if args.record_dir else None,
+            record_dir=(Path(args.record_dir) / f"{t['id']}-{int(t0)}"
+                        if args.record_dir else None),
             verify_done=not args.no_verify,
         )
         elapsed = time.time() - t0
