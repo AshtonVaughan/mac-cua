@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sdk" / "python"))
@@ -299,6 +301,17 @@ def dispatch(name: str, args: dict):
             sys.path.insert(0, str(agent_dir))
         from loop import run_agent_task  # noqa: E402
 
+        # status_file must stay inside dirs the caller is already trusted to
+        # write — an arbitrary path would let the MCP caller truncate/overwrite
+        # local files via the pilot's status writer.
+        status_path = None
+        if args.get("status_file"):
+            p = Path(str(args["status_file"])).expanduser().resolve()
+            allowed = (Path.home() / ".mac-cua").resolve(), Path(tempfile.gettempdir()).resolve()
+            if not any(p == a or p.is_relative_to(a) for a in allowed):
+                return {"error": "status_file must be under ~/.mac-cua or the system temp dir"}
+            status_path = p
+
         return run_agent_task(
             str(args["goal"]),
             provider=str(args.get("provider") or "auto"),
@@ -306,7 +319,7 @@ def dispatch(name: str, args: dict):
             mode=str(args.get("mode") or "fast"),
             max_steps=max(1, min(100, int(args.get("max_steps", 25)))),
             vision=bool(args.get("vision", False)),
-            status_file=Path(str(args["status_file"])) if args.get("status_file") else None,
+            status_file=status_path,
             verify_done=not args.get("no_verify", False),
             reflect=not args.get("no_reflect", False),
         )
