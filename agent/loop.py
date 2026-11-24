@@ -501,6 +501,7 @@ def run_agent_task(
     api_key: str | None = None,
     status_file: Path | None = None,
     trace_file: Path | None = None,
+    time_budget_s: float = 300.0,
     mock_plan: list[dict[str, Any]] | None = None,
     verify_done: bool = True,
     reflect: bool = True,
@@ -572,8 +573,15 @@ def run_agent_task(
     write_status(True)
     pending_zoom: str | None = None
 
+    deadline = time.time() + time_budget_s if time_budget_s and time_budget_s > 0 else None
+
     with MacCUA(auto_start=True) as mac:
         for step in range(max_steps):
+            # A wall-clock cap alongside max_steps: a flaky provider can spend
+            # minutes inside LLM retries on a single step.
+            if deadline is not None and time.time() > deadline:
+                stop_reason = "timeout"
+                break
             ks = mac.status().get("kill_switch") or {}
             if ks.get("tripped"):
                 stop_reason = f"kill_switch: {ks.get('reason', '')}"
@@ -881,6 +889,7 @@ def main() -> int:
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--status-file", default=None)
     ap.add_argument("--trace-file", default=None, help="Persist the full result incl. every step's trace to this JSON path")
+    ap.add_argument("--timeout", type=float, default=300.0, help="Wall-clock budget in seconds (0 = unlimited)")
     ap.add_argument("--no-verify", action="store_true", help="Accept 'done' without independent completion verification")
     ap.add_argument("--no-reflect", action="store_true", help="Disable LLM coach calls when the loop gets stuck")
     args = ap.parse_args()
@@ -901,6 +910,7 @@ def main() -> int:
         base_url=args.base_url,
         status_file=Path(args.status_file) if args.status_file else None,
         trace_file=Path(args.trace_file) if args.trace_file else None,
+        time_budget_s=args.timeout,
         verify_done=not args.no_verify,
         reflect=not args.no_reflect,
     )
