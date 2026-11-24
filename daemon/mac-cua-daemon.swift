@@ -1454,9 +1454,40 @@ final class ANEFuseEngine: @unchecked Sendable {
     var microSub: Int = DEFAULT_MICRO_SUB
     var lastStateEmb: [Float]? = nil
     var refCache: [String: UIEntity] = [:]
+    // Persistent element identity: a ref issued for an element keeps naming
+    // THAT element across observes (AX elements key on pid+axPath, others on
+    // source/role/label + quantized geometry). Refs are never reused, so a
+    // concurrent observe can never silently remap u5 onto a different control.
+    var refIdByKey: [String: Int] = [:]
+    var refSeq: Int = 0
     var frameSeq: Int = 0
     var lastFrameMs: Double = 0
     let startTime = Date()
+
+    /// Content-addressed element identity. AX elements key on pid+axPath
+    /// (survives moves/resizes); OCR/icon/fused elements key on source+role+
+    /// label plus 8pt-quantized normalized geometry — a real move yields a
+    /// fresh ref rather than a stale mapping to a different control.
+    func stableRefId(for e: UIEntity) -> Int {
+        let key: String
+        if let pid = e.pid, let path = e.axPath, !path.isEmpty {
+            key = "ax|\(pid)|\(path)"
+        } else {
+            func q(_ v: CGFloat) -> Int { Int((v / 0.004).rounded()) }
+            let r = e.normRect
+            key = "\(e.source)|\(e.role)|\(e.label)|\(q(r.origin.x)),\(q(r.origin.y)),\(q(r.width)),\(q(r.height))"
+        }
+        if let n = refIdByKey[key] { return n }
+        if refIdByKey.count > 20_000 {
+            // Bound memory in long-lived sessions: drop the whole map. Old
+            // refs then 404 instead of silently targeting the wrong control.
+            refIdByKey.removeAll(keepingCapacity: true)
+            refCache.removeAll(keepingCapacity: true)
+        }
+        refSeq += 1
+        refIdByKey[key] = refSeq
+        return refSeq
+    }
 
     func modelsLoadedDescription() -> [String] {
         var out: [String] = []
@@ -2158,7 +2189,7 @@ final class ANEFuseEngine: @unchecked Sendable {
         let evPt = CGPoint(x: event.x, y: event.y)
 
         for i in 0..<fused.count {
-            fused[i].ref = "u\(i + 1)"
+            fused[i].ref = "u\(stableRefId(for: fused[i]))"
             let nmx = min(0.9999, max(0.0, fused[i].normRect.midX))
             let nmy = min(0.9999, max(0.0, fused[i].normRect.midY))
             let gc = min(gridCols - 1, max(0, Int(floor(nmx * CGFloat(gridCols)))))
@@ -2508,9 +2539,9 @@ final class ANEFuseEngine: @unchecked Sendable {
         }
         let tState = nowMs() - tState0
 
-        // Assign compact refs (@u1..@uN), symbolic grid cell + continuous sub-cell (dx, dy), and refresh refCache
+        // Assign stable refs (@u1..@uN — persistent per element, never reused),
+        // symbolic grid cell + continuous sub-cell (dx, dy), refresh refCache.
         frameSeq += 1
-        refCache.removeAll(keepingCapacity: true)
         var elemDicts: [[String: Any]] = []
         elemDicts.reserveCapacity(fused.count)
         let activeCols = activeZoomCell != nil ? effMicro : effCols
@@ -2522,7 +2553,7 @@ final class ANEFuseEngine: @unchecked Sendable {
             : []
 
         for i in 0..<fused.count {
-            fused[i].ref = "u\(i + 1)"
+            fused[i].ref = "u\(stableRefId(for: fused[i]))"
             let nmx = min(0.9999, max(0.0, fused[i].normRect.midX))
             let nmy = min(0.9999, max(0.0, fused[i].normRect.midY))
             if let zc = activeZoomCell {
@@ -3504,7 +3535,6 @@ func runSocketServer(socketPath: String, engine: ANEFuseEngine) throws {
             defer { close(clientFD) }
             let fh = FileHandle(fileDescriptor: clientFD, closeOnDealloc: false)
             var buffer = Data()
-            var oversized = false
             while true {
                 let chunk = fh.availableData
                 if chunk.isEmpty { break }
@@ -3512,7 +3542,11 @@ func runSocketServer(socketPath: String, engine: ANEFuseEngine) throws {
                 // Reject unbounded requests: a buggy or hostile client
                 // shouldn't be able to exhaust daemon memory with a giant line.
                 if buffer.count > 1_048_576 {
-                    oversized = true
+                    let err: [String: Any] = ["jsonrpc": "2.0", "id": NSNull(),
+                                            "error": ["code": -32600, "message": "request exceeds 1MB limit"]]
+                    if let out = try? JSONSerialization.data(withJSONObject: err) {
+                        fh.write(out + Data([0x0A]))
+                    }
                     break
                 }
                 while let nl = buffer.firstIndex(of: 0x0A) {
