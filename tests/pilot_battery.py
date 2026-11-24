@@ -285,6 +285,20 @@ def main() -> int:
     only = set((os.environ.get("MAC_CUA_BATTERY_TASKS") or "").split(",")) - {""}
     tasks = [t for t in TASKS if not only or t["id"] in only]
 
+    # Pin down input-text mutation: TextEdit autocapitalizes and substitutes
+    # text as the agent types, silently changing what lands in the document.
+    for domain, key in (
+        ("com.apple.TextEdit", "CheckSpellingWhileTyping"),
+        ("com.apple.TextEdit", "CorrectSpellingAutomatically"),
+        ("com.apple.TextEdit", "SmartQuotes"),
+        ("com.apple.TextEdit", "SmartDashes"),
+        ("com.apple.TextEdit", "TextReplacement"),
+        ("NSGlobalDomain", "NSAutomaticCapitalizationEnabled"),
+        ("NSGlobalDomain", "NSAutomaticSpellingCorrectionEnabled"),
+    ):
+        subprocess.run(["defaults", "write", domain, key, "-bool", "false"],
+                       capture_output=True)
+
     results = []
     for t in tasks:
         # 'instantiate' builds a fresh goal/check pair per run (randomized
