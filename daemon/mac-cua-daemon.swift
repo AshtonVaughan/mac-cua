@@ -3614,10 +3614,13 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             if met {
                 return ["ok": true, "met": true, "elapsed_ms": round(nowMs() - t0)]
             }
-            if nowMs() - t0 >= timeoutMs {
+            let remainMs = timeoutMs - (nowMs() - t0)
+            if remainMs <= 0 {
                 return ["ok": true, "met": false, "timeout": true, "elapsed_ms": round(nowMs() - t0), "count": elems.count]
             }
-            usleep(UInt32(pollMs * 1000))
+            // Never sleep past the deadline — a late-matching condition must
+            // not report met after timeout_ms has elapsed.
+            usleep(UInt32(min(pollMs, remainMs) * 1000))
         }
 
     case "batch":
