@@ -41,9 +41,11 @@ class MicUnavailable(Exception):
 
 _YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "affirmative"}
 _YES_PHRASES = ("go ahead", "do it", "run it", "go for it", "sounds good", "looks good")
-# Strong refusals for the offline fallback ("stop" is deliberately absent —
-# it appears inside approved tasks like "stop the music").
+# Strong refusals for the offline fallback.
 _NO_STRONG = {"no", "nope", "nah", "cancel", "never", "negative", "don't", "dont", "not"}
+# Offline-only veto adds "stop": with no model available we can't tell
+# "yes, stop the music" from "okay, please stop", so we decline either way.
+_NO_WORDS = _NO_STRONG | {"stop"}
 
 
 ROUTER_PROMPT = """You are the front-door router for a voice assistant that can both chat and operate this Mac.
@@ -281,9 +283,9 @@ class VoiceAssistant:
             obj, _ = json.JSONDecoder().raw_decode(raw, start)
             llm_ok = bool(isinstance(obj, dict) and obj.get("approve") is True)
         except Exception:
-            # No usable model verdict → strict first-word rule with a
-            # strong-refusal veto, declining anything ambiguous.
-            if words & _NO_STRONG:
+            # No usable model verdict → strictest rule: any refusal word
+            # (including "stop") declines, and approval needs a leading yes.
+            if words & _NO_WORDS:
                 return False
             return first in _YES_WORDS or any(resp.startswith(p) for p in _YES_PHRASES)
         return llm_ok and yes_cue
