@@ -35,14 +35,17 @@ from loop import run_agent_task  # noqa: E402
 CALC_STATE = Path.home() / "Library/Saved Application State/com.apple.calculator.savedState"
 
 
-def quit_app(name: str) -> None:
+def quit_app(name: str, battery_docs_ok: bool = False) -> None:
     """Reset an app for a test without ever destroying user work.
 
     If the app isn't running there is nothing to do (and `tell application`
     would LAUNCH it). If it has modified documents we leave it running and
     warn — silently discarding someone's unsaved edits is worse than a
-    dirty test slate. 'quit saving no' then closes cleanly without a save
-    sheet (a plain 'quit' blocks the AppleScript forever behind the prompt).
+    dirty test slate. With battery_docs_ok, modified docs are inspected and
+    discarded ONLY when every one contains a 'battery' marker (docs this
+    battery itself littered on a previous run) — anything else still wins.
+    'quit saving no' then closes cleanly without a save sheet (a plain
+    'quit' blocks the AppleScript forever behind the prompt).
     """
     if subprocess.run(["pgrep", "-x", name], capture_output=True).returncode != 0:
         return
@@ -57,20 +60,52 @@ def quit_app(name: str) -> None:
         # stalled — either way there are no documents to protect.
         unsaved = 0
     if unsaved:
-        print(f"  !! {name} has {unsaved} unsaved document(s) — "
-              f"leaving it running rather than discarding work", flush=True)
-        return
+        if battery_docs_ok and _only_battery_docs(name):
+            subprocess.run(
+                ["osascript", "-e",
+                 f'tell application "{name}" to close (documents whose modified is true) saving no'],
+                capture_output=True, timeout=15)
+        else:
+            print(f"  !! {name} has {unsaved} unsaved document(s) — "
+                  f"leaving it running rather than discarding work", flush=True)
+            return
+    quit_ok = False
     for _ in range(2):
         try:
             subprocess.run(["osascript", "-e",
                             f'tell application "{name}" to quit saving no'],
                            capture_output=True, timeout=10)
+            quit_ok = True
+            break
         except subprocess.TimeoutExpired:
             # AppleEvents can stall while the app is mid-launch — retry once.
             time.sleep(1.5)
             continue
-        break
-    subprocess.run(["killall", name], capture_output=True)
+    if quit_ok:
+        subprocess.run(["killall", name], capture_output=True)
+    else:
+        # The app ignored graceful quit — we can't tell whether it holds
+        # unsaved edits, so leave it running rather than risk user work.
+        print(f"  !! {name} did not quit cleanly — leaving it running", flush=True)
+
+
+def _only_battery_docs(name: str) -> bool:
+    """True when every modified document's text contains a 'battery' marker."""
+    try:
+        probe = subprocess.run(
+            ["osascript", "-e",
+             f'set out to ""\n'
+             f'tell application "{name}"\n'
+             f'  repeat with d in (documents whose modified is true)\n'
+             f'    set out to out & (text of d) & "\\n"\n'
+             f'  end repeat\n'
+             f'end tell\n'
+             f'return out'],
+            capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return False
+    body = probe.stdout or ""
+    return "battery" in body.lower()
 
 
 def reset_calculator() -> None:
@@ -114,7 +149,7 @@ TASKS: list[dict] = [
     {
         "id": "textedit_write",
         "goal": "Open TextEdit, create a new document, type 'battery-check-42', then copy that exact text to the clipboard",
-        "setup": lambda: quit_app("TextEdit"),
+        "setup": lambda: quit_app("TextEdit", battery_docs_ok=True),
         "check": lambda: check_clipboard("battery-check-42"),
     },
     {
@@ -122,7 +157,7 @@ TASKS: list[dict] = [
         "goal": ("Open Calculator and compute 25*4. Then open TextEdit, type 'Result: ', "
                  "paste the computed value after it, then select the whole line and copy it "
                  "to the clipboard"),
-        "setup": lambda: (reset_calculator(), quit_app("TextEdit")),
+        "setup": lambda: (reset_calculator(), quit_app("TextEdit", battery_docs_ok=True)),
         "check": lambda: check_clipboard("Result: 100"),
     },
     {
@@ -155,7 +190,7 @@ TASKS: list[dict] = [
         "id": "textedit_lines",
         "goal": ("Open TextEdit, create a new document, type 'alpha', press Return, "
                  "type 'beta', then select all and copy the text to the clipboard"),
-        "setup": lambda: quit_app("TextEdit"),
+        "setup": lambda: quit_app("TextEdit", battery_docs_ok=True),
         "check": lambda: check_clipboard("alpha\nbeta"),
     },
     {
