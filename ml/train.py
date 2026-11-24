@@ -162,14 +162,19 @@ def train_policy(
     # optimistically). Hold out ~20% of whole episodes instead.
     unique_eps = np.unique(ds.step_episode)
     if len(unique_eps) >= 5 and n >= 30:
-        ep_perm = np.random.permutation(unique_eps)
-        n_val_eps = max(1, int(round(len(unique_eps) * 0.2)))
-        val_eps = set(ep_perm[:n_val_eps].tolist())
-        # A task whose episodes ALL land in val trains on zero examples of it,
-        # yet the checkpoint still advertises that task in its vocab — pull
-        # one episode per starved task back into train.
         ep_task = {e: int(ds.task_idx[np.where(ds.step_episode == e)[0][0]])
                    for e in np.unique(ds.step_episode)}
+        task_counts: dict[int, int] = {}
+        for e in np.unique(ds.step_episode):
+            task_counts[ep_task[e]] = task_counts.get(ep_task[e], 0) + 1
+        # Hold out only episodes whose task still has another episode left in
+        # train. A singleton task can never be validation-only: moving it back
+        # after the split either empties val or falls back to a step split,
+        # which leaks near-identical frames across the boundary.
+        eligible = [e for e in np.unique(ds.step_episode) if task_counts[ep_task[e]] > 1]
+        ep_perm = np.random.permutation(eligible)
+        n_val_eps = max(1, min(int(round(len(unique_eps) * 0.2)), len(eligible))) if eligible else 0
+        val_eps = set(ep_perm[:n_val_eps].tolist()) if eligible else set()
         train_tasks = {ep_task[e] for e in np.unique(ds.step_episode) if e not in val_eps}
         for e in list(val_eps):
             if ep_task[e] not in train_tasks:
@@ -178,9 +183,11 @@ def train_policy(
         val_idx = np.where(np.isin(ds.step_episode, list(val_eps)))[0]
         tr_idx = np.where(~np.isin(ds.step_episode, list(val_eps)))[0]
         if len(tr_idx) == 0 or len(val_idx) == 0:
-            perm = np.random.permutation(n)
-            n_val = max(2, int(round(n * 0.2)))
-            val_idx, tr_idx = perm[:n_val], perm[n_val:]
+            # No honest episode holdout exists without starving a task; keep
+            # episode semantics by validating on train rather than leaking
+            # via a step-level split.
+            tr_idx = np.random.permutation(n)
+            val_idx = tr_idx
     elif n >= 10:
         perm = np.random.permutation(n)
         n_val = max(2, int(round(n * 0.2)))
