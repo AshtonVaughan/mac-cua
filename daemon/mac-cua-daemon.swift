@@ -3121,7 +3121,11 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         }
 
         let attempt2 = performRawClick(pt: refinedPt, ent: nil, params: params, engine: engine, forceCGEvent: true)
-        let (delta2, ax2, emb2) = pollStateDelta(baseline: beforeSnap, baselineAxEvents: axBefore, around: refinedPt, settleMs: settleMs, expectDelta: expectDelta, engine: engine)
+        // Poll around the ORIGINAL pt: the verify patch is 440x360pt and refinedPt is
+        // always within 55pt, so it still covers the click — while comparing against
+        // the same baseline region (a re-centered crop would diff against different
+        // pixels and falsely verify).
+        let (delta2, ax2, emb2) = pollStateDelta(baseline: beforeSnap, baselineAxEvents: axBefore, around: pt, settleMs: settleMs, expectDelta: expectDelta, engine: engine)
         if let e2 = emb2 { engine.lastStateEmb = e2 }
         let verified2 = (delta2 >= expectDelta) || (ax2 && expectDelta <= 0.1)
         return [
