@@ -165,6 +165,16 @@ def train_policy(
         ep_perm = np.random.permutation(unique_eps)
         n_val_eps = max(1, int(round(len(unique_eps) * 0.2)))
         val_eps = set(ep_perm[:n_val_eps].tolist())
+        # A task whose episodes ALL land in val trains on zero examples of it,
+        # yet the checkpoint still advertises that task in its vocab — pull
+        # one episode per starved task back into train.
+        ep_task = {e: int(ds.task_idx[np.where(ds.step_episode == e)[0][0]])
+                   for e in np.unique(ds.step_episode)}
+        train_tasks = {ep_task[e] for e in np.unique(ds.step_episode) if e not in val_eps}
+        for e in list(val_eps):
+            if ep_task[e] not in train_tasks:
+                val_eps.discard(e)
+                train_tasks.add(ep_task[e])
         val_idx = np.where(np.isin(ds.step_episode, list(val_eps)))[0]
         tr_idx = np.where(~np.isin(ds.step_episode, list(val_eps)))[0]
         if len(tr_idx) == 0 or len(val_idx) == 0:
