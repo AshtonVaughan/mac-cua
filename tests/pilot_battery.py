@@ -135,7 +135,13 @@ def main() -> int:
     ap.add_argument("--out", default="/tmp/pilot_battery_result.json")
     ap.add_argument("--record-dir", default=None,
                     help="Record each task's run as an MLX training episode under DIR/<task_id>")
+    ap.add_argument("--selftrain", action="store_true",
+                    help="After the tasks, train a policy on the recorded episodes (requires --record-dir) "
+                         "and smoke-test the local runner — the full pilot→episode→policy loop")
+    ap.add_argument("--selftrain-epochs", type=int, default=30)
     args = ap.parse_args()
+    if args.selftrain and not args.record_dir:
+        ap.error("--selftrain requires --record-dir")
 
     only = set((os.environ.get("MAC_CUA_BATTERY_TASKS") or "").split(",")) - {""}
     tasks = [t for t in TASKS if not only or t["id"] in only]
@@ -181,6 +187,38 @@ def main() -> int:
         "completion_rate": round(passed_n / max(1, len(results)), 3),
         "tasks": results,
     }
+    print(f"\n=== BATTERY: {passed_n}/{len(results)} ({report['completion_rate']:.0%}) -> {args.out}")
+
+    selftrain_ok = True
+    if args.selftrain:
+        # Close the loop: pilot runs -> episodes -> MLX checkpoint -> local runner.
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ml"))
+        try:
+            import train as ml_train
+            from runner import MacCUAPolicyRunner
+            summary = ml_train.train_policy(
+                name="pilot_battery_selftrain",
+                datasets_dir=Path(args.record_dir),
+                epochs=args.selftrain_epochs,
+            )
+            model_dir = Path(summary["model_dir"])
+            print(f"  [selftrain] checkpoint -> {model_dir}", flush=True)
+            runner = MacCUAPolicyRunner(model_dir)
+            rres = runner.run(max_steps=5, dry_run=True)
+            report["selftrain"] = {
+                "model": model_dir.name,
+                "train_metrics": summary["train_metrics"],
+                "runner_steps": rres["steps"],
+                "avg_mlx_ms": rres["avg_mlx_ms"],
+                "stop_reason": rres["stop_reason"],
+            }
+            print(f"  [selftrain] runner dry-run: {rres['steps']} steps, "
+                  f"{rres['avg_mlx_ms']}ms/step, stop={rres['stop_reason']}", flush=True)
+        except Exception as e:
+            report["selftrain"] = {"error": str(e)}
+            print(f"  [selftrain] FAILED: {e}", flush=True)
+            selftrain_ok = False
+
     # Atomic temp+rename: a planted symlink at the default /tmp path can't
     # redirect the write (rename replaces the link itself), the old report is
     # never truncated before the new one is ready, and mode 0600 keeps other
@@ -195,8 +233,7 @@ def main() -> int:
     except Exception:
         Path(tmp_name).unlink(missing_ok=True)
         raise
-    print(f"\n=== BATTERY: {passed_n}/{len(results)} ({report['completion_rate']:.0%}) -> {args.out}")
-    return 0 if passed_n == len(results) else 1
+    return 0 if (passed_n == len(results) and selftrain_ok) else 1
 
 
 if __name__ == "__main__":
