@@ -451,7 +451,17 @@ class StudioHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/agent/stop":
             with _ml_lock:
                 if _agent_proc is not None and _agent_proc.poll() is None:
+                    # SIGTERM is handled gracefully by the pilot (it writes the
+                    # recorded episode + status on the way out) — but only until
+                    # the current step ends, so escalate to a hard kill after a
+                    # grace window in case a provider call is hung.
                     _agent_proc.terminate()
+                    def _hard_kill(p: subprocess.Popen) -> None:
+                        try:
+                            p.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            p.kill()
+                    threading.Thread(target=_hard_kill, args=(_agent_proc,), daemon=True).start()
             self._send_json({"ok": True, "stopped": True})
             return
 

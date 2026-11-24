@@ -7,6 +7,7 @@ Antigravity) and talks to the resident Swift 6 `mac-cua-daemon` over Unix socket
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import tempfile
@@ -328,7 +329,7 @@ def dispatch(name: str, args: dict):
             record_path = checked_path("record_dir")
             if record_path is None and args.get("record"):
                 slug = re.sub(r"[^a-z0-9]+", "-", str(args.get("goal", "")).lower())[:40].strip("-") or "task"
-                record_path = Path.home() / ".mac-cua" / "datasets" / f"{int(time.time())}-{slug}"
+                record_path = Path.home() / ".mac-cua" / "datasets" / f"{int(time.time())}-{slug}-{os.getpid()}"
         except ValueError as e:
             return {"error": str(e)}
 

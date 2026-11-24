@@ -18,6 +18,7 @@ import base64
 import json
 import os
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -709,8 +710,22 @@ def run_agent_task(
     t_start = time.time()
     deadline = t_start + time_budget_s if time_budget_s and time_budget_s > 0 else None
 
+    # A Stop request (Studio /api/agent/stop, launchd) arrives as SIGTERM, and
+    # Ctrl+C as SIGINT — route both through a flag checked at the loop top so
+    # teardown still writes the recorded episode, status file, and trace
+    # instead of dying mid-loop with everything only in memory.
+    stop_req = {"requested": False}
+
+    def _stop_requested(*_a: Any) -> None:
+        stop_req["requested"] = True
+
+    prev_sigterm = signal.signal(signal.SIGTERM, _stop_requested)
+    prev_sigint = signal.signal(signal.SIGINT, _stop_requested)
     with MacCUA(auto_start=True) as mac:
         for step in range(max_steps):
+            if stop_req["requested"]:
+                stop_reason = "interrupted"
+                break
             # A wall-clock cap alongside max_steps: a flaky provider can spend
             # minutes inside LLM retries on a single step.
             if deadline is not None and time.time() > deadline:
@@ -835,7 +850,11 @@ def run_agent_task(
             if isinstance(act.get("plan"), list):
                 plan = [str(p)[:120] for p in act["plan"]][:12]
 
-            # Re-check kill switch right after LLM wait before touching mouse/keyboard
+            # Re-check kill switch + stop signal right after the LLM wait,
+            # before touching mouse/keyboard
+            if stop_req["requested"]:
+                stop_reason = "interrupted"
+                break
             ks = mac.status().get("kill_switch") or {}
             if ks.get("tripped"):
                 stop_reason = f"kill_switch: {ks.get('reason', '')}"
@@ -997,6 +1016,8 @@ def run_agent_task(
             if not pending_zoom:
                 time.sleep(0.18)
 
+    signal.signal(signal.SIGTERM, prev_sigterm)
+    signal.signal(signal.SIGINT, prev_sigint)
     write_status(False)
     result = {
         "ok": stop_reason in ("done", "done_verified"),
