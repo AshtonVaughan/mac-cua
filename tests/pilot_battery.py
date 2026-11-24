@@ -35,8 +35,28 @@ CALC_STATE = Path.home() / "Library/Saved Application State/com.apple.calculator
 
 
 def quit_app(name: str) -> None:
-    # 'quit saving no' closes unsaved docs without a save prompt (a plain
-    # 'quit' blocks the AppleScript for good behind the sheet).
+    """Reset an app for a test without ever destroying user work.
+
+    If the app isn't running there is nothing to do (and `tell application`
+    would LAUNCH it). If it has modified documents we leave it running and
+    warn — silently discarding someone's unsaved edits is worse than a
+    dirty test slate. 'quit saving no' then closes cleanly without a save
+    sheet (a plain 'quit' blocks the AppleScript forever behind the prompt).
+    """
+    if subprocess.run(["pgrep", "-x", name], capture_output=True).returncode != 0:
+        return
+    probe = subprocess.run(
+        ["osascript", "-e",
+         f'tell application "{name}" to count (documents whose modified is true)'],
+        capture_output=True, text=True, timeout=10)
+    try:
+        unsaved = int((probe.stdout or "").strip() or "0")
+    except ValueError:
+        unsaved = 0  # app has no document model (e.g. Calculator)
+    if unsaved:
+        print(f"  !! {name} has {unsaved} unsaved document(s) — "
+              f"leaving it running rather than discarding work", flush=True)
+        return
     subprocess.run(["osascript", "-e",
                     f'tell application "{name}" to quit saving no'],
                    capture_output=True, timeout=10)
