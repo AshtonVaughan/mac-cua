@@ -386,6 +386,9 @@ def reply(mid, result=None, error=None):
         sys.stdout.flush()
 
 
+_task_threads: list[threading.Thread] = []
+
+
 def _call_tool(mid, params):
     try:
         res = dispatch(params.get("name", ""), params.get("arguments") or {})
@@ -427,11 +430,17 @@ def main() -> int:
                 # Run the (long) pilot task off the read loop so other calls —
                 # especially cua_kill_switch trip — are still serviced while a
                 # task is running. JSON-RPC replies need not preserve order.
-                threading.Thread(target=_call_tool, args=(mid, params), daemon=True).start()
+                t = threading.Thread(target=_call_tool, args=(mid, params), daemon=True)
+                _task_threads.append(t)
+                t.start()
             else:
                 _call_tool(mid, params)
         elif mid is not None:
             reply(mid, error=f"unknown method {method}")
+    # stdin EOF ends the read loop — don't drop a running pilot task; its
+    # reply would otherwise be lost with the daemon thread.
+    for t in _task_threads:
+        t.join()
     return 0
 
 
