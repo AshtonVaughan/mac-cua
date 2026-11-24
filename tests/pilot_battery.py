@@ -90,22 +90,29 @@ def quit_app(name: str, battery_docs_ok: bool = False) -> None:
 
 
 def _only_battery_docs(name: str) -> bool:
-    """True when every modified document's text contains a 'battery' marker."""
+    """True only when EVERY modified document contains a 'battery' marker —
+    one battery doc must not green-light discarding a user's unsaved doc."""
     try:
         probe = subprocess.run(
             ["osascript", "-e",
-             f'set out to ""\n'
+             f'set n to 0\n'
+             f'set b to 0\n'
              f'tell application "{name}"\n'
              f'  repeat with d in (documents whose modified is true)\n'
-             f'    set out to out & (text of d) & "\\n"\n'
+             f'    set n to n + 1\n'
+             f'    if (text of d) contains "battery" then set b to b + 1\n'
              f'  end repeat\n'
              f'end tell\n'
-             f'return out'],
+             f'return (n as string) & "/" & (b as string)'],
             capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired:
         return False
-    body = probe.stdout or ""
-    return "battery" in body.lower()
+    try:
+        n_s, b_s = (probe.stdout or "").strip().split("/")
+        n, b = int(n_s), int(b_s)
+    except ValueError:
+        return False
+    return n > 0 and n == b
 
 
 def reset_calculator() -> None:
