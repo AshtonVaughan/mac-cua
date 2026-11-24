@@ -921,6 +921,7 @@ def run_agent_task(
             atype = str(act.get("action") or "").lower()
             thought = str(act.get("thought") or "")
             exec_res: Any = {}
+            recorded_inline = False
             try:
                 if atype == "done":
                     # Independent verification before accepting completion —
@@ -1019,7 +1020,37 @@ def run_agent_task(
                     dk = {k: act[k] for k in ("from_ref", "to_ref", "from_cell", "to_cell", "x1", "y1", "x2", "y2") if k in act}
                     exec_res = mac.drag(**dk)
                 elif atype == "batch":
-                    exec_res = mac.batch(act.get("actions") or [])
+                    if record:
+                        # Recording needs a true (screen, action) pair per
+                        # sub-op: executing the batch atomically would pair
+                        # every sub-op with the pre-batch observation, even
+                        # ones that ran against a screen the batch itself
+                        # changed. Run each op as a batch-of-one with a fresh
+                        # observation so the recorded state matches reality.
+                        results = []
+                        for sub in act.get("actions") or []:
+                            if not isinstance(sub, dict):
+                                continue
+                            sub_obs = rpc_retry(
+                                mac.observe,
+                                mode="fast", cell=None,
+                                include_embeddings=True,
+                                include_grid_tensor=True,
+                            )
+                            r = mac.batch([sub], stop_on_error=True)
+                            res_i = (r.get("results") or [r])[0] if isinstance(r, dict) else r
+                            results.append(res_i)
+                            record_step({**sub, "action": str(sub.get("op") or sub.get("action") or "")},
+                                        res_i, sub_obs,
+                                        str(sub.get("op") or sub.get("action") or "").lower())
+                            if isinstance(res_i, dict) and (res_i.get("error") or res_i.get("ok") is False):
+                                break  # stop_on_error semantics
+                        exec_res = {"ok": all(not (isinstance(r, dict) and (r.get("error") or r.get("ok") is False))
+                                              for r in results),
+                                    "results": results}
+                        recorded_inline = True
+                    else:
+                        exec_res = mac.batch(act.get("actions") or [])
                 elif atype == "apps":
                     exec_res = mac.apps(filter_text=act.get("filter"))
                 elif atype == "clipboard_get":
@@ -1082,7 +1113,8 @@ def run_agent_task(
                 and exec_res.get("ok") is True and not exec_res.get("error")
             )
 
-            record_step(act, exec_res, obs, atype)
+            if not recorded_inline:
+                record_step(act, exec_res, obs, atype)
             trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": exec_res})
             history_msgs.append({"role": "user", "content": f"Step {step + 1} App={obs.get('app')} Zoom={used_zoom} Count={obs.get('count')}"})
             history_msgs.append({"role": "assistant", "content": f"{raw_reply}\nResult: {json.dumps(exec_res)[:240]}"})
