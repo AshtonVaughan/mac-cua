@@ -3543,6 +3543,60 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         }
         return ["changed": false, "elapsed_ms": round(nowMs() - t0)]
 
+    case "wait_for":
+        // Event-driven wait on a *condition*, not just a pixel delta: polls a
+        // fast observe until refs/text/app match. This is the primitive
+        // pilots need for "wait until the dialog closes" / "until X appears".
+        let timeoutMs = Double((params["timeout_ms"] as? Int) ?? 8000)
+        let pollMs = max(60, (params["poll_ms"] as? Int) ?? 150)
+        let strip = { (s: String) in s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "^@", with: "", options: .regularExpression) }
+        let wantRefGone = (params["ref_gone"] as? String).map(strip)
+        let wantRefPresent = (params["ref_present"] as? String).map(strip)
+        let wantText = (params["text"] as? String)?.lowercased()
+        let wantTextGone = (params["text_gone"] as? String)?.lowercased()
+        let wantApp = (params["app"] as? String)?.lowercased()
+        guard wantRefGone != nil || wantRefPresent != nil || wantText != nil || wantTextGone != nil || wantApp != nil else {
+            throw NSError(domain: "MacCUA", code: 400, userInfo: [NSLocalizedDescriptionKey: "wait_for requires a condition: ref_gone, ref_present, text, text_gone, or app"])
+        }
+        let t0 = nowMs()
+        while true {
+            let (tripped, reason) = engine.killSwitch.isTripped()
+            if tripped {
+                return ["ok": false, "met": false, "error": "kill switch tripped during wait_for: \(reason)", "kill_switch": true]
+            }
+            let obs = try engine.observe(["mode": "fast", "classify_icons": false, "include_state_hash": false])
+            let elems = (obs["elements"] as? [[String: Any]]) ?? []
+            var met = true
+            if let want = wantRefGone {
+                met = met && !elems.contains { (($0["ref"] as? String) ?? "") == want }
+            }
+            if let want = wantRefPresent {
+                met = met && elems.contains { (($0["ref"] as? String) ?? "") == want }
+            }
+            if let want = wantText, !want.isEmpty {
+                met = met && elems.contains { e in
+                    let l = ((e["label"] as? String) ?? "") + " " + ((e["value"] as? String) ?? "")
+                    return l.lowercased().contains(want)
+                }
+            }
+            if let want = wantTextGone, !want.isEmpty {
+                met = met && !elems.contains { e in
+                    let l = ((e["label"] as? String) ?? "") + " " + ((e["value"] as? String) ?? "")
+                    return l.lowercased().contains(want)
+                }
+            }
+            if let want = wantApp {
+                met = met && ((obs["app"] as? String) ?? "").lowercased().contains(want)
+            }
+            if met {
+                return ["ok": true, "met": true, "elapsed_ms": round(nowMs() - t0)]
+            }
+            if nowMs() - t0 >= timeoutMs {
+                return ["ok": true, "met": false, "timeout": true, "elapsed_ms": round(nowMs() - t0), "count": elems.count]
+            }
+            usleep(UInt32(pollMs * 1000))
+        }
+
     case "batch":
         guard let actions = params["actions"] as? [[String: Any]] else {
             throw NSError(domain: "MacCUA", code: 400, userInfo: [NSLocalizedDescriptionKey: "batch requires 'actions' array"])

@@ -85,6 +85,7 @@ Respond with STRICTLY ONE valid JSON object (no markdown fences, no extra prose)
 - {"thought": "...", "action": "batch", "actions": [{"op": "key", "combo": "escape"}, {"op": "type", "text": "7*6", "press_enter": true}]}
 - {"thought": "...", "action": "wait", "ms": 400}
 - {"thought": "...", "action": "wait_for_change", "timeout_ms": 4000, "min_delta": 0.015}
+- {"thought": "...", "action": "wait_for", "text_gone": "loading", "timeout_ms": 8000}  # waits until a condition holds: ref_gone/ref_present/text/text_gone/app
 - {"thought": "...", "action": "teach_icon", "label": "submit-btn", "ref": "u12"}
 - {"thought": "...", "action": "done", "summary": "What was accomplished + evidence"}
 """
@@ -1254,6 +1255,12 @@ def run_agent_task(
                                 if k in act and act[k] is not None:
                                     tk2[k] = act[k]
                             exec_res = mac.rpc("teach_icon", tk2)
+                elif atype == "wait_for":
+                    wk2: dict[str, Any] = {"timeout_ms": max(200, min(30000, int(act.get("timeout_ms", 8000))))}
+                    for k in ("poll_ms", "ref_gone", "ref_present", "text", "text_gone", "app"):
+                        if act.get(k) is not None:
+                            wk2[k] = act[k]
+                    exec_res = mac.rpc("wait_for", wk2)
                 elif atype == "wait_for_change":
                     wk: dict[str, Any] = {"timeout_ms": max(200, min(15000, int(act.get("timeout_ms", 4000))))}
                     if act.get("min_delta") is not None:

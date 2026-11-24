@@ -200,6 +200,22 @@ TOOLS = [
         },
     },
     {
+        "name": "cua_wait_for",
+        "description": "Event-driven wait on a condition: polls a fast observe until refs/text/app match (e.g. ref_gone='u12' waits for a dialog to close, text='Done' waits for a label to appear).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeout_ms": {"type": "integer", "default": 8000},
+                "poll_ms": {"type": "integer", "default": 150},
+                "ref_gone": {"type": "string"},
+                "ref_present": {"type": "string"},
+                "text": {"type": "string"},
+                "text_gone": {"type": "string"},
+                "app": {"type": "string"},
+            },
+        },
+    },
+    {
         "name": "cua_screenshot",
         "description": "Capture a PNG screenshot of the screen or a specific app window.",
         "inputSchema": {
@@ -347,6 +363,7 @@ TOOL_TO_RPC = {
     "cua_type": "type",
     "cua_clipboard": "clipboard",
     "cua_wait_for_change": "wait_for_change",
+    "cua_wait_for": "wait_for",
     "cua_batch": "batch",
     "cua_screenshot": "screenshot",
     "cua_clear_cache": "clear_cache",

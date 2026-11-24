@@ -192,7 +192,7 @@ def main() -> int:
                 tcount = len(names)
                 for want in ("cua_status", "cua_observe", "cua_click", "cua_task", "cua_record", "cua_kill_switch"):
                     assert want in names, f"missing MCP tool {want}"
-                assert tcount == 23, tcount
+                assert tcount == 24, tcount
             elif m == "tools/call" and p["name"] == "cua_observe":
                 odata = json.loads(resp["result"]["content"][0]["text"])
                 assert odata["count"] > 0
