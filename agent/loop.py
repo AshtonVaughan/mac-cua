@@ -63,6 +63,7 @@ You receive the live desktop scene graph with:
 
 How to pilot:
 - Plan first, then execute. On your first response include "plan": ["sub-goal 1", "sub-goal 2", ...]; update it any step by emitting "plan" again.
+- To open or switch to an app ALWAYS use the `focus` action with "launch": true — never Spotlight (cmd+space) or Dock searching; focus is instant and reliable, Spotlight regularly fails.
 - Prefer keyboard shortcuts and AX refs over coordinate clicks — they are far more reliable. Batch obvious sequences with the `batch` action instead of one action per step.
 - After every action check whether the next observation actually changed (new elements, different app, nonzero State Delta). If nothing changed twice, do NOT retry the same thing — try a different tactic: `zoom_cell` the target area, use keyboard navigation (tab/arrows/shortcuts), `focus` the app again, scroll, or click by cell instead of ref.
 - If you are told you are STUCK, treat it as a hard signal: abandon the failed tactic entirely and use the suggested strategy or your own fundamentally different one.
