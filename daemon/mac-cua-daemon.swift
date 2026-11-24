@@ -3551,7 +3551,11 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
                 let stepOk = (res["ok"] as? Bool) ?? true
                 results.append(["step": idx, "op": op, "ok": stepOk, "result": res])
                 if !stepOk && (stopOnErr || (res["kill_switch"] as? Bool) == true) {
-                    return ["ok": false, "aborted_at": idx, "results": results]
+                    var abort: [String: Any] = ["ok": false, "aborted_at": idx, "results": results]
+                    // Preserve the kill-switch flag so clients can tell a
+                    // deliberate abort apart from an ordinary step failure.
+                    if (res["kill_switch"] as? Bool) == true { abort["kill_switch"] = true }
+                    return abort
                 }
             } catch {
                 results.append(["step": idx, "op": op, "ok": false, "error": error.localizedDescription])
