@@ -598,9 +598,23 @@ def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
         text = str(act.get("text") or "")
         if not text:
             return []
+        inner = (exec_res.get("result") if isinstance(exec_res, dict)
+                 and isinstance(exec_res.get("result"), dict) else exec_res)
+        ax_set = isinstance(inner, dict) and inner.get("mode") == "ax_set_value"
+        acts: list[dict[str, Any]] = []
+        if ax_set:
+            # The daemon replaced the field's whole value via AX — no
+            # keystrokes were sent, so recording raw keys would teach an
+            # insert where a replace happened. Emit the replayable
+            # equivalent: click the field, select-all, then type.
+            pt = act_point() or ref_center() or (bx + bw / 2, by + bh / 2)
+            nx, ny = norm(*pt)
+            acts = [{"type": "click", "norm_x": nx, "norm_y": ny,
+                     "x": int(pt[0]), "y": int(pt[1])},
+                    {"type": "key", "key_name": "a", "modifiers": ["cmd"]}]
         # ACTION_TYPES has no 'type' — emit one 'key' action per character,
         # exactly the keystrokes a CGEventTap recording produces (replayable).
-        acts = [{"type": "key", "char": ch} for ch in text]
+        acts += [{"type": "key", "char": ch} for ch in text]
         if act.get("press_enter"):
             acts.append({"type": "key", "key_name": "return"})
         return acts
