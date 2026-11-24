@@ -28,7 +28,8 @@ def usage() -> None:
         "  run-policy [args...]             (Live MLX policy executor)\n"
         "  service install|uninstall|status (macOS launchd auto-start)\n"
         "  mcp-config | mcp-install         (Print or install MCP config in OMP/Claude/Cursor)\n"
-        "  doctor                           (Diagnose setup: daemon, permissions, models, keys)"
+        "  doctor                           (Diagnose setup: daemon, permissions, models, keys)\n"
+        "  demo                             (Watch the engine drive Calculator end-to-end)"
     )
 
 
@@ -91,6 +92,9 @@ def main() -> int:
     if cmd == "run-policy":
         py = str(VENV_PY) if VENV_PY.is_file() else sys.executable
         return subprocess.call([py, str(PROJ / "ml" / "runner.py"), *args[1:]])
+    if cmd == "demo":
+        py = str(VENV_PY) if VENV_PY.is_file() else sys.executable
+        return subprocess.call([py, str(PROJ / "scripts" / "demo.py"), *args[1:]])
     if cmd == "start":
         mac = MacCUA(auto_start=True)
         print(json.dumps(mac.status(), indent=2))
