@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -531,21 +532,35 @@ def run_agent_task(
     verify_rejections = 0
 
     def write_status(running: bool, err: str = "") -> None:
-        if status_file is not None:
+        if status_file is None:
+            return
+        try:
+            # Atomic temp+rename: a poller can never read a torn file, and a
+            # status-write failure must not kill an otherwise healthy task.
             status_file.parent.mkdir(parents=True, exist_ok=True)
-            status_file.write_text(json.dumps({
-                "running": running,
-                "goal": goal,
-                "provider": provider,
-                "model": model,
-                "steps_completed": len(trace),
-                "max_steps": max_steps,
-                "stop_reason": stop_reason if not running else "",
-                "summary": summary,
-                "error": err,
-                "plan": plan,
-                "trace": trace[-20:],
-            }), encoding="utf-8")
+            tmp_fd, tmp_name = tempfile.mkstemp(
+                dir=str(status_file.parent), prefix=status_file.name + ".", suffix=".tmp")
+            try:
+                with os.fdopen(tmp_fd, "w") as f:
+                    f.write(json.dumps({
+                        "running": running,
+                        "goal": goal,
+                        "provider": provider,
+                        "model": model,
+                        "steps_completed": len(trace),
+                        "max_steps": max_steps,
+                        "stop_reason": stop_reason if not running else "",
+                        "summary": summary,
+                        "error": err,
+                        "plan": plan,
+                        "trace": trace[-20:],
+                    }))
+                os.replace(tmp_name, status_file)
+            except Exception:
+                Path(tmp_name).unlink(missing_ok=True)
+                raise
+        except Exception:
+            pass
 
     def llm(messages: list[dict[str, str]], system_prompt: str | None = None, image_b64: str | None = None) -> str:
         return call_llm(

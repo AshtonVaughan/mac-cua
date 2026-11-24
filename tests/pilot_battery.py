@@ -81,11 +81,6 @@ def check_frontmost(want: str) -> tuple[bool, str]:
     return want.lower() in got.lower(), f"frontmost={got!r} want={want!r}"
 
 
-def check_textedit_doc(fragment: str) -> tuple[bool, str]:
-    ok, msg = check_clipboard(fragment)
-    return ok, msg
-
-
 TASKS: list[dict] = [
     {
         "id": "calc_mulcopy",
