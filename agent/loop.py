@@ -596,8 +596,12 @@ def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
         rows = max(1, int(grid.get("rows") or 14))
         if col < 1 or col > cols or row < 1 or row > rows:
             return None
-        dx = float(act.get("cell_dx", 0.5) or 0.5)
-        dy = float(act.get("cell_dy", 0.5) or 0.5)
+        try:
+            dx = float(act.get("cell_dx", 0.5) or 0.5)
+            dy = float(act.get("cell_dy", 0.5) or 0.5)
+        except (TypeError, ValueError):
+            # Planner strings like "25%" must not abort episode recording.
+            dx = dy = 0.5
         return (bx + ((col - 1) + min(0.9999, max(0.0, dx))) * bw / cols,
                 by + ((row - 1) + min(0.9999, max(0.0, dy))) * bh / rows)
 
