@@ -51,11 +51,15 @@ def compute_loss(
     l_cell_all = nn.losses.cross_entropy(out["cell_logits"], y_cell)
     l_cell = mx.sum(l_cell_all * pt_mask) / pt_denom
 
-    # 3. Masked continuous sub-cell (dx, dy) regression at the ground-truth cell
+    # 3. Masked continuous sub-cell (dx, dy) regression. Train/inference parity:
+    # inference reads the offset at the PREDICTED cell, so supervise there too —
+    # not only at the ground-truth cell (which the argmax may never select).
     b = y_cell.shape[0]
     b_idx = mx.arange(b)
-    pred_off = out["cell_offsets"][b_idx, y_cell]  # [B, 2]
-    l_off_all = mx.mean((pred_off - y_offset) ** 2, axis=-1)
+    pred_cell_idx = mx.stop_gradient(mx.argmax(out["cell_logits"], axis=-1))
+    l_off_gt = mx.mean((out["cell_offsets"][b_idx, y_cell] - y_offset) ** 2, axis=-1)
+    l_off_pr = mx.mean((out["cell_offsets"][b_idx, pred_cell_idx] - y_offset) ** 2, axis=-1)
+    l_off_all = 0.5 * (l_off_gt + l_off_pr)
     l_off = mx.sum(l_off_all * pt_mask) / pt_denom
 
     # 4. Masked key classification loss
@@ -148,13 +152,27 @@ def train_policy(
 
     ds = load_dataset(datasets_dir=datasets_dir, task_filter=task, episode_ids=episodes, include_failed=include_failed)
     n = ds.size
-    perm = np.random.permutation(n)
-    if n >= 10:
+    # Episode-held-out split: a step-level split leaks context across episodes
+    # (the model sees near-identical frames in train and val and cell_top1 reads
+    # optimistically). Hold out ~20% of whole episodes instead.
+    unique_eps = np.unique(ds.step_episode)
+    if len(unique_eps) >= 5 and n >= 30:
+        ep_perm = np.random.permutation(unique_eps)
+        n_val_eps = max(1, int(round(len(unique_eps) * 0.2)))
+        val_eps = set(ep_perm[:n_val_eps].tolist())
+        val_idx = np.where(np.isin(ds.step_episode, list(val_eps)))[0]
+        tr_idx = np.where(~np.isin(ds.step_episode, list(val_eps)))[0]
+        if len(tr_idx) == 0 or len(val_idx) == 0:
+            perm = np.random.permutation(n)
+            n_val = max(2, int(round(n * 0.2)))
+            val_idx, tr_idx = perm[:n_val], perm[n_val:]
+    elif n >= 10:
+        perm = np.random.permutation(n)
         n_val = max(2, int(round(n * 0.2)))
         val_idx, tr_idx = perm[:n_val], perm[n_val:]
     else:
-        tr_idx = perm
-        val_idx = perm
+        tr_idx = np.random.permutation(n)
+        val_idx = tr_idx
 
     model = MacCUAPolicy(
         grid_rows=ds.grid_rows,

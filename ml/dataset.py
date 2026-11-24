@@ -87,6 +87,7 @@ class EpisodeDataset:
     micro_sub: int
     key_vocab: list[str]
     episode_ids: list[str]
+    step_episode: np.ndarray    # (N,) int32 — index into episode_ids per step
 
     @property
     def size(self) -> int:
@@ -190,9 +191,10 @@ def load_dataset(
 
     embs, grids, ctxs = [], [], []
     y_act, y_cell, y_off, y_pt, y_key, y_scr = [], [], [], [], [], []
+    step_eps: list[int] = []
     loaded_ids: list[str] = []
 
-    for ep_id, steps in raw_episodes:
+    for ep_i, (ep_id, steps) in enumerate(raw_episodes):
         loaded_ids.append(ep_id)
         prev_act: dict[str, Any] | None = None
         total = max(1, len(steps))
@@ -227,6 +229,7 @@ def load_dataset(
             y_pt.append(1.0 if atype in POINT_ACTIONS else 0.0)
             y_key.append(key_to_idx.get(format_key_token(act), 0) if atype == "key" else 0)
             y_scr.append(float(np.clip(act.get("scroll_dy", 0) / 10.0, -1.0, 1.0)))
+            step_eps.append(ep_i)
             prev_act = act
 
     return EpisodeDataset(
@@ -244,4 +247,5 @@ def load_dataset(
         micro_sub=inferred_micro,
         key_vocab=key_vocab,
         episode_ids=loaded_ids,
+        step_episode=np.asarray(step_eps, dtype=np.int32),
     )
