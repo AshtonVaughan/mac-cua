@@ -509,7 +509,9 @@ _MOD_ALIASES = {
 
 
 def _dataset_point(res: Any) -> tuple[float, float] | None:
-    for src in (res, res.get("click") if isinstance(res, dict) else None):
+    for src in (res,
+                res.get("click") if isinstance(res, dict) else None,
+                res.get("result") if isinstance(res, dict) else None):
         if isinstance(src, dict) and src.get("x") is not None and src.get("y") is not None:
             return float(src["x"]), float(src["y"])
     return None
@@ -517,6 +519,11 @@ def _dataset_point(res: Any) -> tuple[float, float] | None:
 
 def _result_ok(res: Any) -> bool:
     return not (isinstance(res, dict) and (res.get("error") or res.get("ok") is False))
+
+
+# Action types that produce dataset labels in _to_dataset_actions — only
+# these need a fresh per-op observation when recording a batch.
+_RECORDABLE_OPS = {"click", "click_cell", "click_and_verify", "key", "type", "scroll"}
 
 
 def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
@@ -556,12 +563,14 @@ def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
         for i, sub in enumerate(act.get("actions") or []):
             if not isinstance(sub, dict):
                 continue
-            res_i = results[i] if i < len(results) else {}
+            res_i = results[i] if i < len(results) else {"error": "no batch result"}
             sub_t = str(sub.get("op") or sub.get("action") or "").lower()
             out.extend(_to_dataset_actions({**sub, "action": sub_t}, res_i, obs, sub_t))
         return out
 
-    if atype != "done" and not _result_ok(exec_res):
+    # A failed execution must never become a training label — including a
+    # `done` smuggled inside a batch the daemon rejected.
+    if not _result_ok(exec_res):
         return []
 
     if atype in ("click", "click_cell", "click_and_verify"):
@@ -1020,35 +1029,83 @@ def run_agent_task(
                     dk = {k: act[k] for k in ("from_ref", "to_ref", "from_cell", "to_cell", "x1", "y1", "x2", "y2") if k in act}
                     exec_res = mac.drag(**dk)
                 elif atype == "batch":
-                    if record:
+                    subs = act.get("actions") or []
+                    # Mirror daemon validation exactly: one malformed op
+                    # aborts the whole batch before anything runs — the
+                    # recorded path must not partially execute what the
+                    # atomic path would reject.
+                    if record and all(isinstance(s, dict) for s in subs):
                         # Recording needs a true (screen, action) pair per
                         # sub-op: executing the batch atomically would pair
                         # every sub-op with the pre-batch observation, even
                         # ones that ran against a screen the batch itself
                         # changed. Run each op as a batch-of-one with a fresh
                         # observation so the recorded state matches reality.
-                        results = []
-                        for sub in act.get("actions") or []:
-                            if not isinstance(sub, dict):
-                                continue
-                            sub_obs = rpc_retry(
-                                mac.observe,
-                                mode="fast", cell=None,
-                                include_embeddings=True,
-                                include_grid_tensor=True,
-                            )
-                            r = mac.batch([sub], stop_on_error=True)
+                        recorded_inline = True
+                        results: list[Any] = []
+                        for sub in subs:
+                            # A recorded batch is not atomic — re-check the
+                            # exit conditions between ops so Stop, the
+                            # deadline, and the kill switch still bite.
+                            if stop_req["requested"] or (
+                                    deadline is not None and time.time() > deadline):
+                                break
+                            try:
+                                if (rpc_retry(mac.status).get("kill_switch") or {}).get("tripped"):
+                                    break
+                            except Exception:
+                                break  # daemon gone — surface via the trace
+                            sub_t = str(sub.get("op") or sub.get("action") or "").lower()
+                            sub_dispatch: dict[str, Any] = sub
+                            if sub_t in _RECORDABLE_OPS:
+                                # Settle briefly so the stream delivers the
+                                # frame showing the previous op's effect —
+                                # SCStream repaint can lag ~1-2 frames.
+                                time.sleep(0.09)
+                                sub_obs = rpc_retry(
+                                    mac.observe,
+                                    mode="fast", cell=None,
+                                    include_embeddings=True,
+                                    include_grid_tensor=True,
+                                )
+                                # That observe rebuilds refCache, so a ref
+                                # the model picked from the step observation
+                                # now resolves to a DIFFERENT element. Pin it
+                                # to the coordinates of the element the model
+                                # actually meant before dispatching.
+                                if sub.get("ref"):
+                                    want = str(sub["ref"]).lstrip("@")
+                                    box = next(
+                                        (e.get("box") for e in (obs.get("elements") or [])
+                                         if str(e.get("ref") or "").lstrip("@") == want),
+                                        None)
+                                    if isinstance(box, dict):
+                                        sub_dispatch = {k: v for k, v in sub.items() if k != "ref"}
+                                        sub_dispatch["x"] = float(box.get("cx", float(box.get("x", 0)) + float(box.get("w", 0)) / 2))
+                                        sub_dispatch["y"] = float(box.get("cy", float(box.get("y", 0)) + float(box.get("h", 0)) / 2))
+                                    else:
+                                        res_i = {"error": f"ref @{want} not found in the step observation"}
+                                        results.append(res_i)
+                                        record_step({**sub, "action": sub_t}, res_i, sub_obs, sub_t)
+                                        break
+                            else:
+                                # Non-recordable ops (wait_for_change, focus,
+                                # waits) get no label — and a fresh observe
+                                # would re-baseline wait_for_change onto the
+                                # already-updated screen, making it wait for
+                                # a change that already happened.
+                                sub_obs = obs
+                            r = mac.batch([sub_dispatch], stop_on_error=True)
                             res_i = (r.get("results") or [r])[0] if isinstance(r, dict) else r
                             results.append(res_i)
-                            record_step({**sub, "action": str(sub.get("op") or sub.get("action") or "")},
-                                        res_i, sub_obs,
-                                        str(sub.get("op") or sub.get("action") or "").lower())
+                            record_step({**sub, "action": sub_t}, res_i, sub_obs, sub_t)
                             if isinstance(res_i, dict) and (res_i.get("error") or res_i.get("ok") is False):
                                 break  # stop_on_error semantics
-                        exec_res = {"ok": all(not (isinstance(r, dict) and (r.get("error") or r.get("ok") is False))
-                                              for r in results),
-                                    "results": results}
-                        recorded_inline = True
+                        exec_res = {
+                            "ok": all(not (isinstance(r, dict) and (r.get("error") or r.get("ok") is False))
+                                      for r in results),
+                            "results": results,
+                        }
                     else:
                         exec_res = mac.batch(act.get("actions") or [])
                 elif atype == "apps":
