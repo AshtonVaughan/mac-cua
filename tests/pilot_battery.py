@@ -45,14 +45,16 @@ def quit_app(name: str) -> None:
     """
     if subprocess.run(["pgrep", "-x", name], capture_output=True).returncode != 0:
         return
-    probe = subprocess.run(
-        ["osascript", "-e",
-         f'tell application "{name}" to count (documents whose modified is true)'],
-        capture_output=True, text=True, timeout=10)
     try:
+        probe = subprocess.run(
+            ["osascript", "-e",
+             f'tell application "{name}" to count (documents whose modified is true)'],
+            capture_output=True, text=True, timeout=10)
         unsaved = int((probe.stdout or "").strip() or "0")
-    except ValueError:
-        unsaved = 0  # app has no document model (e.g. Calculator)
+    except (subprocess.TimeoutExpired, ValueError):
+        # App has no document model (e.g. Calculator) or the AppleEvent
+        # stalled — either way there are no documents to protect.
+        unsaved = 0
     if unsaved:
         print(f"  !! {name} has {unsaved} unsaved document(s) — "
               f"leaving it running rather than discarding work", flush=True)

@@ -31,7 +31,7 @@ High-speed, local-first macOS perception, actuation, cloud agent, and MLX policy
 * **Atomic `click_and_verify`**: Checks both `AXObserver` push events and local box-filtered visual delta; on a miss, automatically crops a centered `200×200 pt` native-4K patch around the target, snaps to the nearest visual button center, and retries with hardware `CGEvent`.
 * **`ui/server.py` + `ui/index.html` (mac-cua Studio & LAN/WS Bridge)**: Live visual inspector (`Elements`, `Agent`, `MLX`, `Stats`, `SDK`), 1-click `Teach Icon`, `Click+Verify`, multi-monitor selector, Shadow Recorder + MLX trainer/runner, and Bearer-authenticated HTTP + RFC 6455 WebSocket (`/ws`) JSON-RPC bridge.
 * **`agent/loop.py`**: Cloud-first autonomous agent pilot (**DeepSeek Official API** `deepseek-flash` / `deepseek-v4-pro`, `gemini`, `anthropic`, `openrouter`, `openai`, plus optional `ollama`): model-emitted `plan` sub-goals, SigLIP `state_delta` + element-set stuck detection with an LLM recovery coach, independent done-verification (observation + clipboard + trace evidence), `clipboard_get`/`clipboard_set`/`apps`/`batch` actions, `5×5` auto-zoom, `click_and_verify`, vision screenshot attachment (`--vision`), mid-task `teach_icon` escape hatch, and hardware kill switch checks every step. Flags: `--no-verify`, `--no-reflect`, `--status-file` (live JSON progress), `--trace-file` (full step trace for debugging / MLX replay).
-* **`ml/` (`dataset.py`, `policy.py`, `train.py`, `runner.py`)**: Apple MLX behavioral-cloning pipeline training CoordConv + FiLM spatial pointer policies from passive `CGEventTap` recordings.
+* **`ml/` (`dataset.py`, `policy.py`, `train.py`, `runner.py`)**: Apple MLX behavioral-cloning pipeline training CoordConv + FiLM spatial pointer policies from passive `CGEventTap` recordings — or from the pilot's own runs via `agent/loop.py --record-dir`, closing a self-improvement loop (pilot → episode → train → local policy).
 
 ---
 
@@ -136,5 +136,7 @@ mac-cua run-policy --model my_policy --max-steps 20 --live    # Live closed-loop
 .venv/bin/python tests/gauntlet_test.py    # 7-stage adversarial gauntlet (zero-AX canvas, endurance, MLX, WS, live cloud agent)
 .venv/bin/python tests/benchmark_suite.py  # Statistical latency, accuracy & memory benchmark
 .venv/bin/python tests/pilot_battery.py    # Pilot reliability battery: real multi-step tasks, verified completion rate
+.venv/bin/python tests/pilot_battery.py --record-dir ~/.mac-cua/datasets
+                                          # ...and record every run as an MLX training episode
 ```
 Gauntlet stage 4 runs the live agent loop; export `DEEPSEEK_API_KEY` (or `GEMINI_API_KEY`/`ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) first — it degrades gracefully without a key.
