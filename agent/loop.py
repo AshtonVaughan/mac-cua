@@ -121,7 +121,15 @@ def screen_unchanged(obs: dict[str, Any], prev_elems: set[str] | None, prev_app:
         return False
     d = obs.get("state_delta")
     if isinstance(d, (int, float)) and d < 0.9999:
-        return d < 0.01
+        if d >= 0.01:
+            return False
+        # A low SigLIP delta alone is blind to small text edits (typing a
+        # digit into Calculator barely moves pixels) — only call the screen
+        # unchanged when the element signature also didn't move, or a
+        # successful copy would masquerade as a dead end.
+        if prev_elems is None:
+            return False
+        return jaccard(signature_set(obs), prev_elems) >= 0.90
     if prev_elems is None:
         return False
     return jaccard(signature_set(obs), prev_elems) >= 0.90
@@ -640,6 +648,7 @@ def run_agent_task(
     stuck_events = 0
     reflections = 0
     verify_rejections = 0
+    verifier_errors = 0
 
     def write_status(running: bool, err: str = "") -> None:
         if status_file is None:
@@ -958,7 +967,20 @@ def run_agent_task(
                             write_status(True)
                             continue
                         except Exception:
-                            pass  # verifier unavailable — accept done, mark unverified
+                            # Verifier itself failed — do NOT silently accept
+                            # the done. Tell the model to keep working; a few
+                            # consecutive verifier failures end the run as an
+                            # honest infrastructure error, not a false success.
+                            verifier_errors += 1
+                            trace.append({"step": step + 1, "action": act, "result": {"verifier_error": True}})
+                            if verifier_errors >= 3:
+                                stop_reason = "verifier_unavailable"
+                                write_status(True)
+                                break
+                            history_msgs.append({"role": "user", "content":
+                                "Done could not be verified (verifier error). Keep working and re-emit done when finished."})
+                            write_status(True)
+                            continue
                     summary = str(act.get("summary") or thought or "Task complete.")
                     stop_reason = "done"
                     record_step(act, {"done": True}, obs, atype)
