@@ -133,11 +133,30 @@ def main() -> int:
             check("accessibility", "skip", "Quartz bindings unavailable")
         check("screen_capture", "skip",
               "grant Screen Recording permission if captures come back blank")
-        models_dir = PROJ / "models" / "artifacts"
-        missing = [m for m in ("siglip_encoder.mlmodelc", "detector.mlmodelc")
+        models_dir = PROJ / "models"
+        missing = [m for m in ("SigLIP2Image.mlmodelc", "OmniParserDetector.mlmodelc")
                    if not (models_dir / m).exists()]
-        check("models", not missing, ("missing: " + ", ".join(missing)) if missing else str(models_dir))
-        check("llm_key", bool(os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")),
+        check("models", not missing, ("missing: " + ", ".join(missing) + " — run scripts/setup_models.sh") if missing else str(models_dir))
+        # Same providers the agent loop discovers, including keys stored in
+        # ~/.mac-cua/.env rather than exported in the environment.
+        env_file = Path.home() / ".mac-cua" / ".env"
+        env_keys: dict[str, str] = {}
+        try:
+            for raw in env_file.read_text().splitlines():
+                line = raw.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    env_keys[k.strip()] = v.strip().strip('"').strip("'")
+        except Exception:
+            pass
+
+        def has_key(name: str) -> bool:
+            return bool(os.environ.get(name) or env_keys.get(name))
+
+        llm_ready = any(has_key(k) for k in (
+            "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+            "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"))
+        check("llm_key", llm_ready,
               "needed for `mac-cua agent` cloud pilots; local policy needs no key")
         ok_all = all(c["ok"] is True or c["ok"] == "skip" for c in checks)
         print(json.dumps({"ok": ok_all, "checks": checks}, indent=2))
