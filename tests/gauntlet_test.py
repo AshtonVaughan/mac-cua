@@ -115,15 +115,19 @@ def ws_send_text(ws: socket.socket, text: str) -> None:
 
 
 def run_gauntlet() -> dict:
-    report: dict = {"stages": {}, "passed": 0, "failed": 0}
+    report: dict = {"stages": {}, "passed": 0, "failed": 0, "skipped": 0}
 
-    def record(name: str, ok: bool, detail: dict) -> None:
+    def record(name: str, ok, detail: dict) -> None:
         report["stages"][name] = {"ok": ok, **detail}
-        if ok:
+        if ok == "skipped":
+            report["skipped"] += 1
+            tag = "SKIP"
+        elif ok:
             report["passed"] += 1
+            tag = "PASS"
         else:
             report["failed"] += 1
-        tag = "PASS" if ok else "FAIL"
+            tag = "FAIL"
         print(f"  [{tag}] {name}: {json.dumps(detail)}")
 
     # Build the zero-AX torture canvas binary if missing or stale.
@@ -459,24 +463,19 @@ print(json.dumps({{"train": res, "rollout": {{"steps": roll["steps"], "avg_obs_m
             ag = run_agent_task(goal, provider=cloud_prov["id"], model=cloud_prov["default_model"], mode="fast", max_steps=10, vision=False)
             mode_used = f"live_cloud:{cloud_prov['id']}/{cloud_prov['default_model']}"
         else:
-            plan = [
-                {"thought": "Launch Calculator", "action": "focus", "app": "Calculator", "launch": True},
-                {"thought": "Wait for window", "action": "wait", "ms": 600},
-                {"thought": "Inspect center cell at 5x5 micro-grid", "action": "zoom_cell", "cell": "M7"},
-                {"thought": "Clear calculator", "action": "key", "combo": "escape"},
-                {"thought": "Compute (84+16)*7", "action": "type", "text": "(84+16)*7", "press_enter": True},
-                {"thought": "Copy 700 to clipboard", "action": "key", "combo": "cmd+c"},
-                {"thought": "Done", "action": "done", "summary": "Computed (84+16)*7 = 700 via Agent Loop"},
-            ]
-            ag = run_agent_task("Compute (84+16)*7", provider="gemini", model="gemini-2.5-flash", mode="fast", max_steps=10, mock_plan=plan)
-            mode_used = "cloud_ready_protocol_check (set DEEPSEEK_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY or fund OpenRouter for live cloud calls)"
+            # No mock fallback: a scripted plan proves nothing about the pilot.
+            # Without a real cloud key the stage is honestly SKIPPED.
+            ag = {}
+            mode_used = "skipped_no_provider (set DEEPSEEK_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY for live cloud calls)"
         ag_s = round(time.perf_counter() - t_ag, 2)
         live_clip = mac.clipboard_get().replace(",", "").strip()
         try:
             mac.focus("Calculator"); time.sleep(0.15); mac.key("cmd+q"); time.sleep(0.2)
         except MacCUAError:
             pass
-        s4_ok = bool(ag.get("ok")) and ("700" in live_clip) and provs["recommended"] in ("deepseek", "gemini", "anthropic", "openrouter", "openai")
+        s4_ok = ("skipped" if not cloud_prov
+                 else bool(ag.get("ok")) and ("700" in live_clip)
+                 and provs["recommended"] in ("deepseek", "gemini", "anthropic", "openrouter", "openai"))
         record("stage4_agent_loop_cloud_ready", s4_ok, {
             "recommended_cloud_default": provs["recommended"],
             "mode": mode_used,
@@ -609,7 +608,7 @@ print(json.dumps({{"train": res, "rollout": {{"steps": roll["steps"], "avg_obs_m
         srv.wait(timeout=5)
 
     RESULTS_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(f"\n=== GAUNTLET SUMMARY: {report['passed']} PASSED / {report['failed']} FAILED ===")
+    print(f"\n=== GAUNTLET SUMMARY: {report['passed']} PASSED / {report['failed']} FAILED / {report['skipped']} SKIPPED ===")
     return report
 
 
