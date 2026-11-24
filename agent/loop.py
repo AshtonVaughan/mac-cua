@@ -148,27 +148,32 @@ def result_indicates_change(res: Any) -> bool:
 
 
 def task_touched_clipboard(trace: list[dict[str, Any]], goal: str) -> bool:
-    """Only relevant clipboard content may be sent to a cloud verifier — never
-    unrelated text the user copied before the task."""
-    if re.search(r"clipboard|copy|paste|\bcut\b", goal, re.IGNORECASE):
-        return True
-    combos = ("cmd+c", "cmd+v", "cmd+x", "ctrl+c", "ctrl+v", "ctrl+x")
+    """Only send clipboard text to the cloud verifier when the AGENT actually
+    used the clipboard — goal words alone don't count ('cut the video' is not a
+    clipboard task), and on macOS only cmd+c/x/v copy (ctrl+c is terminal SIGINT).
+    If the agent never copied, the verifier doesn't need the contents anyway."""
+    combos = ("cmd+c", "cmd+v", "cmd+x")
+    label_re = re.compile(r"copy|cut|paste", re.IGNORECASE)
 
     def norm_combo(v: Any) -> str:
-        return str(v or "").lower().replace("command", "cmd").replace("control", "ctrl")
+        return str(v or "").lower().replace("command", "cmd")
+
+    def is_clipboard_op(d: dict[str, Any]) -> bool:
+        op = str(d.get("op") or d.get("action") or "")
+        if op in ("clipboard_get", "clipboard_set", "clipboard"):
+            return True
+        return any(c in norm_combo(d.get("combo")) for c in combos)
 
     for t in trace:
         act = t.get("action") or {}
-        if act.get("action") in ("clipboard_get", "clipboard_set", "clipboard"):
-            return True
-        if any(c in norm_combo(act.get("combo")) for c in combos):
+        if is_clipboard_op(act):
             return True
         for sub in act.get("actions") or []:
-            if isinstance(sub, dict):
-                if sub.get("op") in ("clipboard_get", "clipboard_set", "clipboard"):
-                    return True
-                if any(c in norm_combo(sub.get("combo")) for c in combos):
-                    return True
+            if isinstance(sub, dict) and is_clipboard_op(sub):
+                return True
+        # Menu clicks like Edit > Copy surface in the result's click label.
+        if label_re.search(json.dumps(t.get("result") or {})):
+            return True
     return False
 
 
