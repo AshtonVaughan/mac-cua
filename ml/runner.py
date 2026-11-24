@@ -136,7 +136,8 @@ class MacCUAPolicyRunner:
                     break
 
                 if not dry_run:
-                    if pred["action_conf"] < min_conf:
+                    # not (>=) so NaN confidence can't slip through the floor.
+                    if not pred["action_conf"] >= min_conf:
                         stop_reason = f"low_confidence: {pred['action_conf']} < {min_conf} on '{pred['type']}'"
                         trace.append({"step": step, "obs_ms": obs_ms, **pred, "exec": {"skipped": True}})
                         break
@@ -202,7 +203,7 @@ def main() -> int:
         status_file=Path(args.status_file) if args.status_file else None,
     )
     print(json.dumps(res, indent=2))
-    return 0
+    return 0 if res.get("ok") else 1
 
 
 if __name__ == "__main__":
