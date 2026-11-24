@@ -1400,6 +1400,14 @@ def main() -> int:
             return 2
         if not args.goal:
             args.goal = str(resume_state.get("goal") or "")
+        # A checkpoint knows which provider/model produced it — a bare
+        # --resume must reuse them instead of silently defaulting back to
+        # the first discovered provider (e.g. an Ollama-only user resuming
+        # would otherwise fail demanding a DeepSeek key).
+        if args.provider == "auto":
+            args.provider = str(resume_state.get("provider") or "auto")
+        if args.model is None:
+            args.model = resume_state.get("model")
     if not args.goal:
         ap.error("Provide a goal string (or --providers/--resume)")
 
