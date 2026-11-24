@@ -258,16 +258,27 @@ class VoiceAssistant:
         if not resp:
             return False
         print(f"\033[93m[you]\033[0m {resp}", flush=True)
-        # The prompt asks for yes or no, so the first word decides: a refusal
-        # starts with "no"/"stop", an approval with "yes"/"sure". Mid-sentence
-        # words like "stop the music" must not veto a leading "yes", and a
-        # trailing "please" must not rescue a leading "no".
-        first = resp.split()[0].strip(".,!?;:") if resp.split() else ""
-        if first in _NO_WORDS:
-            return False
-        if first in _YES_WORDS or any(resp.startswith(p) for p in _YES_PHRASES):
-            return True
-        return False  # ambiguous → don't run
+        # Keyword verdicts flip-flop on real phrasing ("no, please stop" vs
+        # "yes, stop the music" vs "okay, no, cancel that") — ask the LLM.
+        try:
+            raw = call_llm(
+                provider=self.provider, model=self.model,
+                messages=[{"role": "user", "content":
+                           f'The assistant asked "Should I run: {goal}?" '
+                           f'The user replied: "{resp}". Did they approve running it?'}],
+                system_prompt='You judge whether a spoken reply approves or declines a proposed action. '
+                              'Replies can mix words ("okay, no, cancel that" is a refusal; '
+                              '"yes, stop the music" is an approval). '
+                              'Reply with STRICTLY ONE JSON object: {"approve": true} or {"approve": false}')
+            start = raw.find("{")
+            obj, _ = json.JSONDecoder().raw_decode(raw, start) if start >= 0 else ({}, 0)
+            return bool(isinstance(obj, dict) and obj.get("approve") is True)
+        except Exception:
+            # LLM unreachable → conservative keyword verdict on the first word.
+            first = resp.split()[0].strip(".,!?;:") if resp.split() else ""
+            if first in _NO_WORDS:
+                return False
+            return first in _YES_WORDS or any(resp.startswith(p) for p in _YES_PHRASES)
 
     def run_task(self, goal: str) -> dict[str, Any]:
         record_dir = None
