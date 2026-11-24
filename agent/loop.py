@@ -79,6 +79,7 @@ Respond with STRICTLY ONE valid JSON object (no markdown fences, no extra prose)
 - {"thought": "...", "action": "clipboard_set", "text": "hello"}
 - {"thought": "...", "action": "batch", "actions": [{"op": "key", "combo": "escape"}, {"op": "type", "text": "7*6", "press_enter": true}]}
 - {"thought": "...", "action": "wait", "ms": 400}
+- {"thought": "...", "action": "wait_for_change", "timeout_ms": 4000, "min_delta": 0.015}
 - {"thought": "...", "action": "done", "summary": "What was accomplished + evidence"}
 """
 
@@ -542,10 +543,25 @@ def run_agent_task(
                 act = mock_plan[min(step, len(mock_plan) - 1)]
                 raw_reply = json.dumps(act)
             else:
-                try:
-                    raw_reply = llm(turn_msgs, image_b64=img_b64)
-                    act = extract_json_action(raw_reply)
-                except Exception as exc:
+                # A real pilot survives flaky LLM calls: up to 3 attempts,
+                # feeding parse failures back so the model can self-correct.
+                act = None
+                last_exc: Exception | None = None
+                retry_msgs = list(turn_msgs)
+                for attempt in range(3):
+                    try:
+                        raw_reply = llm(retry_msgs, image_b64=img_b64 if attempt == 0 else None)
+                        act = extract_json_action(raw_reply)
+                        break
+                    except Exception as exc:
+                        last_exc = exc
+                        retry_msgs = list(turn_msgs) + [
+                            {"role": "assistant", "content": locals().get("raw_reply", "")[:400]},
+                            {"role": "user", "content": f"That reply failed ({str(exc)[:120]}). Respond with STRICTLY ONE valid JSON action object, nothing else."},
+                        ]
+                        time.sleep(0.6 * (attempt + 1))
+                if act is None:
+                    exc = last_exc or RuntimeError("llm failed")
                     stop_reason = f"llm_error: {exc}"
                     write_status(False, str(exc))
                     return {"ok": False, "error": str(exc), "stop_reason": stop_reason, "steps": len(trace), "trace": trace}
@@ -639,6 +655,13 @@ def run_agent_task(
                     ms = max(50, min(5000, int(act.get("ms", 400))))
                     time.sleep(ms / 1000.0)
                     exec_res = {"slept_ms": ms}
+                elif atype == "wait_for_change":
+                    wk: dict[str, Any] = {"timeout_ms": max(200, min(15000, int(act.get("timeout_ms", 4000))))}
+                    if act.get("min_delta") is not None:
+                        wk["min_delta"] = float(act["min_delta"])
+                    if act.get("app"):
+                        wk["app"] = str(act["app"])
+                    exec_res = mac.wait_for_change(**wk)
                 else:
                     exec_res = {"error": f"Unknown action '{atype}'"}
             except MacCUAError as exc:
