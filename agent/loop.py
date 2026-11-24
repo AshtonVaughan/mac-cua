@@ -51,14 +51,22 @@ def load_mac_cua_env() -> None:
 
 load_mac_cua_env()
 
-SYSTEM_PROMPT = """You are an autonomous macOS Computer-Use agent powered by mac-cua (Apple Silicon ANE-Fuse).
+SYSTEM_PROMPT = """You are an autonomous macOS Computer-Use pilot powered by mac-cua (Apple Silicon ANE-Fuse).
 You receive the live desktop scene graph with:
 - Elements addressed by compact refs `@u1..@uN`, source (`ax`/`ocr`/`icon`/`fused`), symbolic grid cell (`A1..X14` or zoomed micro-cell `M7.1..M7.25`), role, and label.
+- `State Delta` tells you how much the screen changed since your previous observation — near 0 means your last action did nothing.
 - If a visual icon or target is NOT listed in `@uN` elements, use `zoom_cell` on its enclosing coarse cell (e.g. `"M7"`) to get a native-4K 5x5 micro-grid (`M7.1..M7.25`), or click a cell directly.
 - Never access password managers or Keychain.
 
+How to pilot:
+- Plan first, then execute. On your first response include "plan": ["sub-goal 1", "sub-goal 2", ...]; update it any step by emitting "plan" again.
+- Prefer keyboard shortcuts and AX refs over coordinate clicks — they are far more reliable. Batch obvious sequences with the `batch` action instead of one action per step.
+- After every action check whether the next observation actually changed (new elements, different app, nonzero State Delta). If nothing changed twice, do NOT retry the same thing — try a different tactic: `zoom_cell` the target area, use keyboard navigation (tab/arrows/shortcuts), `focus` the app again, scroll, or click by cell instead of ref.
+- If you are told you are STUCK, treat it as a hard signal: abandon the failed tactic entirely and use the suggested strategy or your own fundamentally different one.
+- Before emitting `done`, verify the goal against the CURRENT observation (e.g. read a `value`, use `clipboard_get` after cmd+c). Your `done` is independently verified — claiming success without evidence wastes the whole run.
+
 Respond with STRICTLY ONE valid JSON object (no markdown fences, no extra prose) using one of these actions:
-- {"thought": "...", "action": "focus", "app": "Calculator", "launch": true}
+- {"thought": "...", "plan": ["..."], "action": "focus", "app": "Calculator", "launch": true}
 - {"thought": "...", "action": "click", "ref": "u12", "verify": true}
 - {"thought": "...", "action": "click", "cell": "M7.13", "verify": true}
 - {"thought": "...", "action": "zoom_cell", "cell": "M7"}
@@ -66,10 +74,67 @@ Respond with STRICTLY ONE valid JSON object (no markdown fences, no extra prose)
 - {"thought": "...", "action": "key", "combo": "cmd+c"}
 - {"thought": "...", "action": "scroll", "dy": -5}
 - {"thought": "...", "action": "drag", "from_cell": "C4", "to_cell": "J4"}
+- {"thought": "...", "action": "apps", "filter": "calc"}
+- {"thought": "...", "action": "clipboard_get"}
+- {"thought": "...", "action": "clipboard_set", "text": "hello"}
 - {"thought": "...", "action": "batch", "actions": [{"op": "key", "combo": "escape"}, {"op": "type", "text": "7*6", "press_enter": true}]}
 - {"thought": "...", "action": "wait", "ms": 400}
-- {"thought": "...", "action": "done", "summary": "What was accomplished"}
+- {"thought": "...", "action": "done", "summary": "What was accomplished + evidence"}
 """
+
+VERIFIER_PROMPT = """You are a strict completion verifier for a macOS Computer-Use agent.
+Given the goal and the CURRENT desktop observation, decide whether the goal was ACTUALLY accomplished — not attempted, accomplished. Look for concrete evidence in element values, the frontmost app, the agent's recent actions, and the provided clipboard contents. If the goal is ambiguous or partially done, it is NOT complete.
+Respond with STRICTLY ONE valid JSON object: {"complete": true} or {"complete": false, "reason": "one short sentence of what is missing"}"""
+
+REFLECT_PROMPT = """You are the recovery coach for a macOS Computer-Use agent that is STUCK repeating failed tactics.
+Given the goal, the recent trace, and the current observation, propose ONE fundamentally different strategy to make progress. Prefer keyboard shortcuts, menus, focus changes, zoom_cell, or app relaunch over repeating clicks. One or two sentences max, concrete and actionable.
+Respond with STRICTLY ONE valid JSON object: {"strategy": "..."}"""
+
+
+def signature_set(obs: dict[str, Any], max_elements: int = 40) -> set[str]:
+    """Element fingerprint for stuck detection — normalized so minor OCR jitter
+    doesn't masquerade as change."""
+    elems = obs.get("elements") or []
+    seen: set[str] = set()
+    for e in elems[:max_elements]:
+        lbl = re.sub(r"\s+", " ", str(e.get("label") or "")).strip().lower()
+        seen.add(f"{e.get('source')}|{e.get('role')}|{e.get('cell')}|{lbl[:40]}|{str(e.get('value') or '')[:20]}")
+    return seen
+
+
+def jaccard(a: set[str], b: set[str]) -> float:
+    if not a and not b:
+        return 1.0
+    return len(a & b) / max(1, len(a | b))
+
+
+def screen_unchanged(obs: dict[str, Any], prev_elems: set[str] | None, prev_app: str | None) -> bool:
+    """Did the screen effectively not move since the previous observation?
+    Prefers the daemon's SigLIP state_delta (<0.01 = identical); falls back to
+    element-set Jaccard when the delta is saturated (models missing or huge change)."""
+    if obs.get("app") != prev_app:
+        return False
+    d = obs.get("state_delta")
+    if isinstance(d, (int, float)) and d < 0.9999:
+        return d < 0.01
+    if prev_elems is None:
+        return False
+    return jaccard(signature_set(obs), prev_elems) >= 0.90
+
+
+def compact_trace(trace: list[dict[str, Any]], n: int = 6) -> str:
+    lines = []
+    for t in trace[-n:]:
+        act = t.get("action") or {}
+        res = t.get("result") or {}
+        err = res.get("error") if isinstance(res, dict) else None
+        status = f" error={str(err)[:80]}" if err else " ok"
+        lines.append(
+            f"  step {t.get('step')}: action={act.get('action')} "
+            f"{json.dumps({k: v for k, v in act.items() if k in ('ref', 'cell', 'app', 'text', 'combo', 'actions')})[:120]}{status}"
+        )
+    return "\n".join(lines) if lines else "  (no steps yet)"
+
 
 
 def discover_providers() -> dict[str, Any]:
@@ -224,12 +289,14 @@ def call_llm(
     image_b64: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
+    system_prompt: str | None = None,
 ) -> str:
     prov = provider.lower()
+    sp = system_prompt or SYSTEM_PROMPT
 
     if prov == "ollama":
         url = (base_url or os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")).rstrip("/") + "/api/chat"
-        o_msgs: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        o_msgs: list[dict[str, Any]] = [{"role": "system", "content": sp}]
         for i, m in enumerate(messages):
             entry: dict[str, Any] = {"role": m["role"], "content": m["content"]}
             if image_b64 and i == len(messages) - 1 and m["role"] == "user":
@@ -268,7 +335,7 @@ def call_llm(
             url = (base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/") + "/chat/completions"
             key = api_key or os.environ.get("OPENAI_API_KEY", "local")
             headers = {"Authorization": f"Bearer {key}"}
-        c_msgs: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        c_msgs: list[dict[str, Any]] = [{"role": "system", "content": sp}]
         for i, m in enumerate(messages):
             if image_b64 and i == len(messages) - 1 and m["role"] == "user":
                 c_msgs.append({
@@ -300,7 +367,7 @@ def call_llm(
                 parts.append({"inline_data": {"mime_type": "image/png", "data": image_b64}})
             contents.append({"role": role, "parts": parts})
         payload = {
-            "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "system_instruction": {"parts": [{"text": sp}]},
             "contents": contents,
             "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
         }
@@ -327,7 +394,7 @@ def call_llm(
                 a_msgs.append({"role": m["role"], "content": m["content"]})
         res = _http_json(
             url,
-            {"model": model, "max_tokens": 512, "system": SYSTEM_PROMPT, "messages": a_msgs},
+            {"model": model, "max_tokens": 512, "system": sp, "messages": a_msgs},
             {"x-api-key": key, "anthropic-version": "2023-06-01"},
         )
         return "".join(b.get("text", "") for b in (res.get("content") or []) if b.get("type") == "text")
@@ -341,12 +408,14 @@ def run_agent_task(
     provider: str = "auto",
     model: str | None = None,
     mode: str = "fast",
-    max_steps: int = 12,
+    max_steps: int = 25,
     vision: bool = False,
     base_url: str | None = None,
     api_key: str | None = None,
     status_file: Path | None = None,
     mock_plan: list[dict[str, Any]] | None = None,
+    verify_done: bool = True,
+    reflect: bool = True,
 ) -> dict[str, Any]:
     if provider == "auto" and not mock_plan:
         disc = discover_providers()
@@ -361,7 +430,17 @@ def run_agent_task(
     history_msgs: list[dict[str, str]] = []
     stop_reason = "max_steps"
     summary = ""
+    plan: list[str] = []
     shot_path = Path("/tmp/mac-cua-agent-step.png")
+
+    # Pilot state: stuck detection + recovery accounting
+    prev_elems: set[str] | None = None
+    prev_app: str | None = None
+    no_change_streak = 0
+    error_streak = 0
+    stuck_events = 0
+    reflections = 0
+    verify_rejections = 0
 
     def write_status(running: bool, err: str = "") -> None:
         if status_file is not None:
@@ -376,8 +455,15 @@ def run_agent_task(
                 "stop_reason": stop_reason if not running else "",
                 "summary": summary,
                 "error": err,
+                "plan": plan,
                 "trace": trace[-20:],
             }), encoding="utf-8")
+
+    def llm(messages: list[dict[str, str]], system_prompt: str | None = None, image_b64: str | None = None) -> str:
+        return call_llm(
+            provider=provider, model=model, messages=messages, image_b64=image_b64,
+            base_url=base_url, api_key=api_key, system_prompt=system_prompt,
+        )
 
     write_status(True)
     pending_zoom: str | None = None
@@ -399,13 +485,56 @@ def run_agent_task(
             used_zoom = pending_zoom
             pending_zoom = None
 
+            # Stuck detection: screen effectively unchanged since the previous
+            # observation means the last action did nothing visible.
+            if screen_unchanged(obs, prev_elems, prev_app):
+                no_change_streak += 1
+            else:
+                no_change_streak = 0
+            prev_elems = signature_set(obs)
+            prev_app = obs.get("app")
+
             img_b64: str | None = None
             if vision and shot_path.is_file():
                 img_b64 = base64.b64encode(shot_path.read_bytes()).decode("ascii")
 
             scene_txt = format_scene_graph(obs)
-            user_msg = f"Goal: {goal}\nStep {step + 1}/{max_steps}\n\n{scene_txt}"
-            # Keep conversation window compact (last 4 turns + current observation)
+            user_msg = f"Goal: {goal}\nStep {step + 1}/{max_steps}"
+            if plan:
+                user_msg += f"\nCurrent plan: {json.dumps(plan)}"
+
+            # STUCK injection: repeated no-change or repeated errors gets a hard
+            # warning + compact trace, plus (bounded) an LLM coach strategy.
+            if no_change_streak >= 2 or error_streak >= 2:
+                stuck_events += 1
+                if stuck_events > 3:
+                    stop_reason = "stuck_no_progress"
+                    break
+                hint: str | None = None
+                if reflect and mock_plan is None and reflections < 3:
+                    try:
+                        raw = llm(
+                            [{"role": "user", "content":
+                                f"Goal: {goal}\nRecent trace:\n{compact_trace(trace)}\n\nCurrent screen:\n{scene_txt}"}],
+                            system_prompt=REFLECT_PROMPT)
+                        hint = str(extract_json_action(raw).get("strategy") or "") or None
+                    except Exception:
+                        hint = None
+                    reflections += 1
+                why = "screen unchanged" if no_change_streak >= 2 else "repeated action errors"
+                user_msg += (
+                    f"\n\nSTUCK WARNING ({why}, event {stuck_events}/3): your recent actions are not working."
+                    f"\nRecent trace:\n{compact_trace(trace)}"
+                )
+                if hint:
+                    user_msg += f"\nCoach strategy: {hint}"
+                user_msg += "\nAbandon the failed tactic NOW and try a fundamentally different approach."
+                no_change_streak = 0
+                error_streak = 0
+                prev_elems = None  # next observation is a fresh comparison point
+                prev_app = None
+
+            user_msg += f"\n\n{scene_txt}"
             turn_msgs = history_msgs[-8:] + [{"role": "user", "content": user_msg}]
 
             t_llm0 = time.perf_counter()
@@ -414,20 +543,16 @@ def run_agent_task(
                 raw_reply = json.dumps(act)
             else:
                 try:
-                    raw_reply = call_llm(
-                        provider=provider,
-                        model=model,
-                        messages=turn_msgs,
-                        image_b64=img_b64,
-                        base_url=base_url,
-                        api_key=api_key,
-                    )
+                    raw_reply = llm(turn_msgs, image_b64=img_b64)
                     act = extract_json_action(raw_reply)
                 except Exception as exc:
                     stop_reason = f"llm_error: {exc}"
                     write_status(False, str(exc))
                     return {"ok": False, "error": str(exc), "stop_reason": stop_reason, "steps": len(trace), "trace": trace}
             llm_ms = round((time.perf_counter() - t_llm0) * 1000, 1)
+
+            if isinstance(act.get("plan"), list):
+                plan = [str(p)[:120] for p in act["plan"]][:12]
 
             # Re-check kill switch right after LLM wait before touching mouse/keyboard
             ks = mac.status().get("kill_switch") or {}
@@ -440,9 +565,39 @@ def run_agent_task(
             exec_res: Any = {}
             try:
                 if atype == "done":
+                    # Independent verification before accepting completion.
+                    if verify_done and mock_plan is None and verify_rejections < 2:
+                        try:
+                            obs2 = mac.observe(mode="fast")
+                            try:
+                                clip = mac.clipboard_get()
+                            except Exception:
+                                clip = ""
+                            raw_v = llm(
+                                [{"role": "user", "content":
+                                    f"Goal: {goal}\n\nAgent's recent actions:\n{compact_trace(trace, 8)}\n\nClipboard contents: {clip[:200]!r}\n\nCurrent desktop observation:\n{format_scene_graph(obs2)}"}],
+                                system_prompt=VERIFIER_PROMPT)
+                            verdict = extract_json_action(raw_v)
+                            if verdict.get("complete"):
+                                summary = str(act.get("summary") or thought or "Task complete.")
+                                stop_reason = "done_verified"
+                                trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": {"done": True, "verified": True}})
+                                write_status(True)
+                                break
+                            reason = str(verdict.get("reason") or "goal not yet satisfied")
+                            verify_rejections += 1
+                            history_msgs.append({"role": "user", "content": f"Step {step + 1} App={obs.get('app')} Zoom={used_zoom} Count={obs.get('count')}"})
+                            history_msgs.append({"role": "assistant", "content": raw_reply})
+                            history_msgs.append({"role": "user", "content":
+                                f"VERIFIER REJECTED your done: {reason}. Continue working — do not claim done again until this is actually fixed."})
+                            trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": {"done_rejected": True, "reason": reason}})
+                            write_status(True)
+                            continue
+                        except Exception:
+                            pass  # verifier unavailable — accept done, mark unverified
                     summary = str(act.get("summary") or thought or "Task complete.")
                     stop_reason = "done"
-                    trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": {"done": True}})
+                    trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": {"done": True, "verified": False}})
                     write_status(True)
                     break
                 elif atype == "zoom_cell":
@@ -474,6 +629,12 @@ def run_agent_task(
                     exec_res = mac.drag(**dk)
                 elif atype == "batch":
                     exec_res = mac.batch(act.get("actions") or [])
+                elif atype == "apps":
+                    exec_res = mac.apps(filter_text=act.get("filter"))
+                elif atype == "clipboard_get":
+                    exec_res = {"text": mac.clipboard_get()}
+                elif atype == "clipboard_set":
+                    exec_res = mac.clipboard_set(str(act.get("text") or ""))
                 elif atype == "wait":
                     ms = max(50, min(5000, int(act.get("ms", 400))))
                     time.sleep(ms / 1000.0)
@@ -486,6 +647,11 @@ def run_agent_task(
                     stop_reason = str(exc)
                     trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": exec_res})
                     break
+
+            if isinstance(exec_res, dict) and exec_res.get("error"):
+                error_streak += 1
+            else:
+                error_streak = 0
 
             trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": exec_res})
             history_msgs.append({"role": "user", "content": f"Step {step + 1} App={obs.get('app')} Zoom={used_zoom} Count={obs.get('count')}"})
@@ -502,6 +668,7 @@ def run_agent_task(
         "model": model,
         "stop_reason": stop_reason,
         "summary": summary,
+        "plan": plan,
         "steps": len(trace),
         "trace": trace,
     }
@@ -514,10 +681,12 @@ def main() -> int:
     ap.add_argument("--provider", default="auto", choices=["auto", "deepseek", "gemini", "anthropic", "openrouter", "openai", "ollama"])
     ap.add_argument("--model", default=None)
     ap.add_argument("--mode", default="fast", choices=["fast", "tiled", "accurate"])
-    ap.add_argument("--max-steps", type=int, default=12)
+    ap.add_argument("--max-steps", type=int, default=25)
     ap.add_argument("--vision", action="store_true", help="Attach live PNG screenshot to LLM requests")
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--status-file", default=None)
+    ap.add_argument("--no-verify", action="store_true", help="Accept 'done' without independent completion verification")
+    ap.add_argument("--no-reflect", action="store_true", help="Disable LLM coach calls when the loop gets stuck")
     args = ap.parse_args()
 
     if args.providers:
@@ -535,6 +704,8 @@ def main() -> int:
         vision=args.vision,
         base_url=args.base_url,
         status_file=Path(args.status_file) if args.status_file else None,
+        verify_done=not args.no_verify,
+        reflect=not args.no_reflect,
     )
     print(json.dumps(res, indent=2))
     return 0 if res.get("ok") else 1
