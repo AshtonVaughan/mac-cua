@@ -622,17 +622,12 @@ def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
             rh /= micro
 
         def off(v: Any) -> float:
-            if v is None:
+            # resolvePoint reads offsets via `as? NSNumber`: anything that is
+            # not a JSON number (e.g. the string "25%") falls back to the
+            # midpoint there, so the label must do the same.
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
                 return 0.5
-            try:
-                if isinstance(v, str):
-                    s = v.strip()
-                    f = float(s[:-1]) / 100.0 if s.endswith("%") else float(s)
-                else:
-                    f = float(v)
-            except (TypeError, ValueError):
-                return 0.5
-            return min(1.0, max(0.0, f))
+            return min(1.0, max(0.0, float(v)))
 
         dx, dy = off(act.get("cell_dx")), off(act.get("cell_dy"))
         return rx + dx * rw, ry + dy * rh
