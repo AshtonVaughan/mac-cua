@@ -116,6 +116,26 @@ def jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / max(1, len(a | b))
 
 
+def action_sig(act: dict[str, Any]) -> str:
+    """Fingerprint of a chosen action for loop detection — same target + same
+    action is a repeat regardless of the model's varying rationale."""
+    t = str(act.get("action") or "").lower()
+    tgt = (act.get("ref") or act.get("cell") or
+           (f"{act.get('x')},{act.get('y')}" if act.get("x") is not None else "") or "")
+    aux = (str(act.get("key") or "") or str(act.get("combo") or "") or
+           str(act.get("text") or "")[:24] or str(act.get("dx") or "") +
+           str(act.get("dy") or "") or str(act.get("condition") or ""))
+    return f"{t}|{tgt}|{aux}"
+
+
+def action_looping(sigs: list[str]) -> bool:
+    """True when the pilot is mechanically repeating: the same action 4x in a
+    row, or ≤2 distinct actions over the last 6 (an A→B→A oscillation)."""
+    if len(sigs) >= 4 and len(set(sigs[-4:])) == 1:
+        return True
+    return len(sigs) >= 6 and len(set(sigs[-6:])) <= 2
+
+
 def screen_unchanged(obs: dict[str, Any], prev_elems: set[str] | None, prev_app: str | None) -> bool:
     """Did the screen effectively not move since the previous observation?
     Prefers the daemon's SigLIP state_delta (<0.01 = identical); falls back to
@@ -671,6 +691,7 @@ def run_agent_task(
     shot_path = Path("/tmp/mac-cua-agent-step.png")
 
     # Pilot state: stuck detection + recovery accounting
+    act_sigs: list[str] = []  # recent action fingerprints (loop detection)
     prev_elems: set[str] | None = None
     prev_app: str | None = None
     prev_action_changed = False
@@ -691,6 +712,7 @@ def run_agent_task(
         history_msgs = [m for m in (resume_state.get("history_msgs") or [])
                         if isinstance(m, dict) and "role" in m and "content" in m][-24:]
         c = resume_state.get("counters") or {}
+        act_sigs = [str(s) for s in (c.get("act_sigs") or [])][-6:]
         no_change_streak = int(c.get("no_change_streak", 0))
         error_streak = int(c.get("error_streak", 0))
         stuck_events = int(c.get("stuck_events", 0))
@@ -722,6 +744,7 @@ def run_agent_task(
                         # the post-resume tail.
                         "recorded_steps": recorded_steps if record else [],
                         "counters": {
+                            "act_sigs": act_sigs[-6:],
                             "no_change_streak": no_change_streak,
                             "error_streak": error_streak,
                             "stuck_events": stuck_events,
@@ -905,9 +928,11 @@ def run_agent_task(
             if notes:
                 user_msg += f"\nYour notes (durable memory): {json.dumps(notes[-12:])}"
 
-            # STUCK injection: repeated no-change or repeated errors gets a hard
-            # warning + compact trace, plus (bounded) an LLM coach strategy.
-            if no_change_streak >= 2 or error_streak >= 2:
+            # STUCK injection: repeated no-change, repeated errors, or a
+            # mechanically looping action choice gets a hard warning + compact
+            # trace, plus (bounded) an LLM coach strategy.
+            looping = action_looping(act_sigs)
+            if no_change_streak >= 2 or error_streak >= 2 or looping:
                 stuck_events += 1
                 if stuck_events > 3:
                     stop_reason = "stuck_no_progress"
@@ -928,7 +953,9 @@ def run_agent_task(
                     except Exception:
                         hint = None
                     reflections += 1
-                why = "screen unchanged" if no_change_streak >= 2 else "repeated action errors"
+                why = ("screen unchanged" if no_change_streak >= 2 else
+                       "repeated action errors" if error_streak >= 2 else
+                       "repeating the same action")
                 user_msg += (
                     f"\n\nSTUCK WARNING ({why}, event {stuck_events}/3): your recent actions are not working."
                     f"\nRecent trace:\n{compact_trace(trace)}"
@@ -938,6 +965,7 @@ def run_agent_task(
                 user_msg += "\nAbandon the failed tactic NOW and try a fundamentally different approach."
                 no_change_streak = 0
                 error_streak = 0
+                act_sigs.clear()  # the loop was named — a repeat now is a NEW loop
                 prev_elems = None  # next observation is a fresh comparison point
                 prev_app = None
 
@@ -1295,6 +1323,7 @@ def run_agent_task(
                 atype == "teach_icon" and isinstance(exec_res, dict)
                 and exec_res.get("ok") is True and not exec_res.get("error")
             )
+            act_sigs.append(action_sig(act))
 
             if not recorded_inline:
                 record_step(act, exec_res, obs, atype)
