@@ -164,6 +164,19 @@ def task_touched_clipboard(trace: list[dict[str, Any]], goal: str) -> bool:
             return True
         return any(c in norm_combo(d.get("combo")) for c in combos)
 
+    def click_labels(res: Any) -> list[str]:
+        """Labels of elements the agent actually clicked — scoped to click
+        results so unrelated listings (app/window names) can't match."""
+        out: list[str] = []
+        if isinstance(res, dict):
+            c = res.get("click")
+            if isinstance(c, dict) and c.get("label"):
+                out.append(str(c["label"]))
+            for r in res.get("results") or []:
+                if isinstance(r, dict):
+                    out.extend(click_labels(r.get("result")))
+        return out
+
     for t in trace:
         act = t.get("action") or {}
         if is_clipboard_op(act):
@@ -172,7 +185,7 @@ def task_touched_clipboard(trace: list[dict[str, Any]], goal: str) -> bool:
             if isinstance(sub, dict) and is_clipboard_op(sub):
                 return True
         # Menu clicks like Edit > Copy surface in the result's click label.
-        if label_re.search(json.dumps(t.get("result") or {})):
+        if any(label_re.search(l) for l in click_labels(t.get("result"))):
             return True
     return False
 
