@@ -21,6 +21,7 @@ import atexit
 import json
 import os
 import random
+import shutil
 import subprocess
 import tempfile
 import sys
@@ -154,6 +155,23 @@ def check_frontmost(want: str) -> tuple[bool, str]:
     return want.lower() in got.lower(), f"frontmost={got!r} want={want!r}"
 
 
+def check_dir(path: Path) -> tuple[bool, str]:
+    """Deterministic filesystem check: the folder the task created exists."""
+    return (True, f"{path} exists") if path.is_dir() else (False, f"missing dir {path}")
+
+
+def check_file_any(paths: list[Path], want: str) -> tuple[bool, str]:
+    """The file the task saved exists (any plausible name/extension) and
+    contains the expected text — an .rtf save still carries it literally."""
+    for p in paths:
+        try:
+            if p.exists() and want in p.read_text(errors="replace"):
+                return True, f"{p.name} ok"
+        except OSError:
+            continue
+    return False, f"none of {[p.name for p in paths]} contains {want!r}"
+
+
 TASKS: list[dict] = [
     {
         "id": "calc_mulcopy",
@@ -262,6 +280,61 @@ TASKS: list[dict] = [
         "setup": lambda: None,
         "check": lambda: check_frontmost("Music"),
     },
+    # --- frontier tier: multi-phase, cross-app, filesystem-verified ---
+    {
+        "id": "finder_new_folder",
+        "goal": ("Open Finder, show the Desktop folder, and create a new folder "
+                 "named 'battery-dir-9'"),
+        "setup": lambda: shutil.rmtree(Path.home() / "Desktop" / "battery-dir-9",
+                                     ignore_errors=True),
+        "check": lambda: check_dir(Path.home() / "Desktop" / "battery-dir-9"),
+    },
+    {
+        "id": "textedit_save_file",
+        "goal": ("Open TextEdit, create a new document, type 'battery-saved-55', "
+                 "then save the document as 'battery-saved-55' in ~/Documents"),
+        "setup": lambda: ((Path.home() / "Documents" / "battery-saved-55.txt").unlink(missing_ok=True),
+                          (Path.home() / "Documents" / "battery-saved-55.rtf").unlink(missing_ok=True),
+                          quit_app("TextEdit", battery_docs_ok=True)),
+        "check": lambda: check_file_any(
+            [Path.home() / "Documents" / "battery-saved-55.txt",
+             Path.home() / "Documents" / "battery-saved-55.rtf"],
+            "battery-saved-55"),
+    },
+    {
+        "id": "notes_multiline",
+        "goal": ("Open Notes, create a new note, type 'battery-n1', press Return, "
+                 "type 'battery-n2', then select all and copy the text to the clipboard"),
+        "setup": lambda: quit_app("Notes"),
+        "check": lambda: check_clipboard("battery-n1\nbattery-n2"),
+    },
+    {
+        "id": "carry_then_edit",
+        "goal": ("Open Calculator and compute 18*3. Then open TextEdit, create a new "
+                 "document, type 'battery-carry: ', paste the computed value, type ' DONE' "
+                 "after it, then select all and copy the whole line to the clipboard"),
+        "setup": lambda: (reset_calculator(), quit_app("TextEdit", battery_docs_ok=True)),
+        "check": lambda: check_clipboard("battery-carry: 54 DONE"),
+    },
+    {
+        # The long-horizon composite: 4 apps and ~30 ordered steps — the closest
+        # battery task to real autonomy, with a deterministic end state.
+        "id": "frontier_marathon",
+        "goal": ("Do all of these in order: (1) Open Calculator and compute 7*8; "
+                 "(2) Open TextEdit, create a new document, type 'battery-m: ' and paste "
+                 "the computed value after it; (3) select all and copy the line to the "
+                 "clipboard; (4) open Notes and create a new note containing "
+                 "'battery-m-note'; (5) in Finder, create a new folder named "
+                 "'battery-m-56' on the Desktop"),
+        "setup": lambda: (reset_calculator(),
+                          shutil.rmtree(Path.home() / "Desktop" / "battery-m-56",
+                                        ignore_errors=True),
+                          quit_app("TextEdit", battery_docs_ok=True),
+                          quit_app("Notes")),
+        "check": lambda: (check_clipboard("battery-m: 56")
+                          if check_dir(Path.home() / "Desktop" / "battery-m-56")[0]
+                          else check_dir(Path.home() / "Desktop" / "battery-m-56")),
+    },
 ]
 
 
@@ -302,7 +375,7 @@ def main() -> int:
     # the user's prefs when a text-entry task is selected, and restore them
     # on exit so a Calculator-only run changes nothing permanently.
     text_tasks = any(
-        t["id"].startswith(("textedit", "notes", "cross_app", "reminders"))
+        t["id"].startswith(("textedit", "notes", "cross_app", "reminders", "carry", "frontier"))
         for t in tasks
     )
     if text_tasks:
