@@ -258,10 +258,16 @@ class VoiceAssistant:
         if not resp:
             return False
         print(f"\033[93m[you]\033[0m {resp}", flush=True)
-        words = {w.strip(".,!?;:") for w in resp.split()}
-        if words & _NO_WORDS:
+        # The prompt asks for yes or no, so the first word decides: a refusal
+        # starts with "no"/"stop", an approval with "yes"/"sure". Mid-sentence
+        # words like "stop the music" must not veto a leading "yes", and a
+        # trailing "please" must not rescue a leading "no".
+        first = resp.split()[0].strip(".,!?;:") if resp.split() else ""
+        if first in _NO_WORDS:
             return False
-        return bool(words & _YES_WORDS) or any(p in resp for p in _YES_PHRASES)
+        if first in _YES_WORDS or any(resp.startswith(p) for p in _YES_PHRASES):
+            return True
+        return False  # ambiguous → don't run
 
     def run_task(self, goal: str) -> dict[str, Any]:
         record_dir = None
