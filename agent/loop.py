@@ -123,6 +123,28 @@ def screen_unchanged(obs: dict[str, Any], prev_elems: set[str] | None, prev_app:
     return jaccard(signature_set(obs), prev_elems) >= 0.90
 
 
+def result_indicates_change(res: Any) -> bool:
+    """Did this action's own result report a screen change? When true, the next
+    observation's state_delta ≈ 0 is expected (the daemon re-baselines after a
+    verified click) and must NOT count as 'stuck'."""
+    if not isinstance(res, dict):
+        return False
+    if res.get("verified") or res.get("ax_changed"):
+        return True
+    d = res.get("delta")
+    if isinstance(d, (int, float)) and d >= 0.01:
+        return True
+    if res.get("focused") or res.get("launched"):
+        return True
+    rs = res.get("results")
+    if isinstance(rs, list):
+        return any(
+            result_indicates_change(r.get("result") if isinstance(r, dict) else r)
+            for r in rs
+        )
+    return False
+
+
 def task_touched_clipboard(trace: list[dict[str, Any]], goal: str) -> bool:
     """Only relevant clipboard content may be sent to a cloud verifier — never
     unrelated text the user copied before the task."""
@@ -458,6 +480,7 @@ def run_agent_task(
     # Pilot state: stuck detection + recovery accounting
     prev_elems: set[str] | None = None
     prev_app: str | None = None
+    prev_action_changed = False
     no_change_streak = 0
     error_streak = 0
     stuck_events = 0
@@ -508,11 +531,17 @@ def run_agent_task(
             pending_zoom = None
 
             # Stuck detection: screen effectively unchanged since the previous
-            # observation means the last action did nothing visible.
-            if screen_unchanged(obs, prev_elems, prev_app):
+            # observation means the last action did nothing visible. Skip the
+            # check entirely when the action already reported a change — the
+            # daemon re-baselines state_delta after a verified click, so a 0
+            # delta there is expected, not a failure.
+            if prev_action_changed:
+                no_change_streak = 0
+            elif screen_unchanged(obs, prev_elems, prev_app):
                 no_change_streak += 1
             else:
                 no_change_streak = 0
+            prev_action_changed = False
             prev_elems = signature_set(obs)
             prev_app = obs.get("app")
 
@@ -694,10 +723,11 @@ def run_agent_task(
                     trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": exec_res})
                     break
 
-            if isinstance(exec_res, dict) and exec_res.get("error"):
+            if isinstance(exec_res, dict) and (exec_res.get("error") or exec_res.get("ok") is False):
                 error_streak += 1
             else:
                 error_streak = 0
+            prev_action_changed = result_indicates_change(exec_res)
 
             trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": exec_res})
             history_msgs.append({"role": "user", "content": f"Step {step + 1} App={obs.get('app')} Zoom={used_zoom} Count={obs.get('count')}"})
