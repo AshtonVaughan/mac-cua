@@ -3689,7 +3689,10 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
                 // Handlers report kill-switch aborts and verify failures as
                 // ok:false dicts rather than thrown errors — propagate them,
                 // or an interrupted type would count as a successful step.
-                let stepOk = (res["ok"] as? Bool) ?? true
+                // 'met': a wait_for that timed out returned ok:true for the
+                // RPC contract, but inside a batch an unmet condition is a
+                // failed step — stop_on_error must not run what follows it.
+                let stepOk = ((res["ok"] as? Bool) ?? true) && ((res["met"] as? Bool) ?? true)
                 results.append(["step": idx, "op": op, "ok": stepOk, "result": res])
                 if !stepOk && (stopOnErr || (res["kill_switch"] as? Bool) == true) {
                     var abort: [String: Any] = ["ok": false, "aborted_at": idx, "results": results]
