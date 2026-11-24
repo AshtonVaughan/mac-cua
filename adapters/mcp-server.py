@@ -406,6 +406,10 @@ def main() -> int:
         if not isinstance(msg, dict):
             continue
         method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
+        if not isinstance(params, dict):
+            # JSON-RPC permits array params; without this, .get() below would
+            # raise outside the handler and kill the whole server mid-task.
+            params = {}
         if method == "initialize":
             reply(mid, {
                 "protocolVersion": params.get("protocolVersion", "2024-11-05"),
