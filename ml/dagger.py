@@ -70,7 +70,10 @@ def _exec_policy(mac: MacCUA, pred: dict[str, Any]) -> Any:
     if t == "double_click":
         return mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], clicks=2, use_ax=True)
     if t == "scroll":
-        return mac.scroll(dy=pred["scroll_dy"])
+        # Scroll AT the predicted location — the recorded label says that's
+        # where the scroll happened, so the exec must match or the pair lies.
+        return mac.scroll(dy=pred["scroll_dy"],
+                          x=pred["norm_x"], y=pred["norm_y"])
     if t == "key":
         return mac.key(pred["key"]) if pred["key"] != "<none>" else {"skipped": "key action with <none> token"}
     return {"ok": True}
