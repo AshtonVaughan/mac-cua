@@ -32,6 +32,7 @@ High-speed, local-first macOS perception, actuation, cloud agent, and MLX policy
 * **`ui/server.py` + `ui/index.html` (mac-cua Studio & LAN/WS Bridge)**: Live visual inspector (`Elements`, `Agent`, `MLX`, `Stats`, `SDK`), 1-click `Teach Icon`, `Click+Verify`, multi-monitor selector, Shadow Recorder + MLX trainer/runner, and Bearer-authenticated HTTP + RFC 6455 WebSocket (`/ws`) JSON-RPC bridge.
 * **`agent/loop.py`**: Cloud-first autonomous agent pilot (**DeepSeek Official API** `deepseek-flash` / `deepseek-v4-pro`, `gemini`, `anthropic`, `openrouter`, `openai`, plus optional `ollama`): model-emitted `plan` sub-goals, SigLIP `state_delta` + element-set stuck detection with an LLM recovery coach, independent done-verification (observation + clipboard + trace evidence), `clipboard_get`/`clipboard_set`/`apps`/`batch` actions, `5×5` auto-zoom, `click_and_verify`, vision screenshot attachment (`--vision`), mid-task `teach_icon` escape hatch, and hardware kill switch checks every step. Flags: `--no-verify`, `--no-reflect`, `--status-file` (live JSON progress), `--trace-file` (full step trace for debugging / MLX replay).
 * **`ml/` (`dataset.py`, `policy.py`, `train.py`, `runner.py`)**: Apple MLX behavioral-cloning pipeline training CoordConv + FiLM spatial pointer policies from passive `CGEventTap` recordings — or from the pilot's own runs via `agent/loop.py --record-dir`, closing a self-improvement loop (pilot → episode → train → local policy).
+* **`agent/voice.py` (Voice Assistant)**: Talk to your Mac. On-device `mlx-whisper` STT (energy-VAD hands-free or `--ptt`), an LLM router that either chats back or hands a self-contained goal to the computer-use pilot, and spoken replies via the native `say` voice. `mac-cua voice` — every utterance can drive the desktop end-to-end; `--record` archives each voice-run task into the training corpus.
 
 ---
 
@@ -113,6 +114,14 @@ mac-cua agent "Open Calculator and compute (84 + 16) * 7" --vision
 mac-cua agent "Open Calculator and compute (84 + 16) * 7" --provider deepseek --model deepseek-flash --vision
 ```
 Or trigger tasks directly from the **Liquid Glass Menu Bar Assistant** (`mac-cua menubar`) or **mac-cua Studio** (`http://127.0.0.1:7788/`).
+
+### Voice Assistant
+```bash
+.venv/bin/pip install sounddevice mlx-whisper   # mic capture + on-device STT
+mac-cua voice            # hands-free: speaks when it hears you, answers or acts
+mac-cua voice --ptt      # push-to-talk instead of auto-VAD
+```
+Say "open Calculator and compute 12 times 8" and the pilot runs it on screen; ask a question and it just answers. Grant **Microphone** permission to your terminal on first run.
 
 ### Shadow Recorder & Custom MLX Policy Training
 ```bash

@@ -23,6 +23,7 @@ def usage() -> None:
         "  click <ref|cell|x y> [--verify] | type <text> [--enter] | key <combo>\n"
         "  teach <label> <ref|cell> | icons (list custom taught icons)\n"
         "  agent \"<goal>\" [--provider auto|deepseek|gemini|anthropic|openrouter|openai|ollama] [--model M] [--vision]\n"
+        "  voice [--ptt] [--voice V]      (Voice assistant: talk to the pilot — it chats or operates the Mac)\n"
         "  record start [task] [--images] | stop | status | list\n"
         "  train [args...]                  (MLX behavioral-cloning trainer)\n"
         "  run-policy [args...]             (Live MLX policy executor)\n"
@@ -70,6 +71,9 @@ def main() -> int:
         return subprocess.call(["python3", str(PROJ / "ui" / "server.py"), "--lan", *args[1:]])
     if cmd == "agent":
         return subprocess.call(["python3", str(PROJ / "agent" / "loop.py"), *args[1:]])
+    if cmd == "voice":
+        py = str(VENV_PY) if VENV_PY.is_file() else sys.executable
+        return subprocess.call([py, str(PROJ / "agent" / "voice.py"), *args[1:]])
     if cmd == "service":
         sub = args[1] if len(args) > 1 else "status"
         return subprocess.call(["bash", str(PROJ / "scripts" / "install-launchd.sh"), sub])
@@ -165,6 +169,16 @@ def main() -> int:
             "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"))
         check("llm_key", llm_ready,
               "needed for `mac-cua agent` cloud pilots; local policy needs no key")
+        # `voice` runs under the project venv — probe it, not this interpreter.
+        try:
+            py = str(VENV_PY) if VENV_PY.is_file() else sys.executable
+            rc = subprocess.call([py, "-c", "import sounddevice, mlx_whisper"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            check("voice", rc == 0, "mic STT + `mac-cua voice` ready" if rc == 0 else
+                  "optional: .venv/bin/pip install sounddevice mlx-whisper for `mac-cua voice`")
+        except Exception:
+            check("voice", "skip",
+                  "optional: .venv/bin/pip install sounddevice mlx-whisper for `mac-cua voice`")
         ok_all = all(c["ok"] is True or c["ok"] == "skip" for c in checks)
         print(json.dumps({"ok": ok_all, "checks": checks}, indent=2))
         return 0 if ok_all else 1

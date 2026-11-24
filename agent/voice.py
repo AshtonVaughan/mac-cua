@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Voice assistant for mac-cua: mic -> Whisper STT -> LLM router -> agent pilot / chat -> TTS.
+
+Talk to the assistant; it either answers conversationally or hands the request
+to the computer-use pilot (agent/loop.py) to operate the Mac. Speech-to-text
+runs on-device via mlx-whisper; replies use the native `say` synthesizer.
+
+Modes:
+  default  hands-free: records when it hears speech, stops on silence
+  --ptt    push-to-talk: Enter starts/stops each utterance
+  --text   pipe one utterance through the pipeline without a mic (testing)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+PROJ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(PROJ / "sdk" / "python"))
+
+import numpy as np  # noqa: E402
+
+from loop import call_llm, discover_providers, run_agent_task  # noqa: E402
+
+SAMPLE_RATE = 16000
+DEFAULT_WHISPER = "mlx-community/whisper-large-v3-turbo"
+
+ROUTER_PROMPT = """You are the front-door router for a voice assistant that can both chat and operate this Mac.
+Given the user's spoken utterance and the recent conversation, reply with STRICTLY ONE valid JSON object:
+
+- The user wants something DONE on the computer (open/focus an app, click, type, browse, search, change a setting, a multi-step workflow):
+  {"mode":"task","goal":"<self-contained instruction for the computer-use pilot>"}
+- Anything else (a question, conversation, "what can you do", math you can answer):
+  {"mode":"chat","answer":"<short spoken reply, 1-3 sentences, no markdown, no lists>"}
+- The user wants the assistant to stop listening/quit:
+  {"mode":"exit"}
+
+Rules:
+- Task goals must be self-contained: resolve "it"/"that app"/"the window" using conversation history and the assistant's own past actions.
+- Never wrap the JSON in markdown fences or prose.
+"""
+
+
+class VoiceAssistant:
+    def __init__(
+        self,
+        *,
+        whisper_repo: str = DEFAULT_WHISPER,
+        voice: str = "Samantha",
+        provider: str = "auto",
+        model: str | None = None,
+        vision: bool = False,
+        max_steps: int = 50,
+        record: bool = False,
+        speak: bool = True,
+    ) -> None:
+        self.whisper_repo = whisper_repo
+        self.voice = voice
+        self.vision = vision
+        self.max_steps = max_steps
+        self.record = record
+        self.speak_enabled = speak
+        self.history: list[dict[str, str]] = []
+
+        disc = discover_providers()
+        self.provider = disc["recommended"] if provider == "auto" else provider
+        if model:
+            self.model = model
+        else:
+            pinfo = next((p for p in disc["providers"] if p["id"] == self.provider), None)
+            self.model = str(pinfo["default_model"]) if pinfo else "google/gemini-2.5-flash"
+
+        self._whisper_warned = False
+        try:
+            import mlx_whisper  # noqa: F401
+            self._mlx_whisper = mlx_whisper
+        except ImportError:
+            self._mlx_whisper = None
+
+    # ---------- output ----------
+
+    def say(self, text: str) -> None:
+        print(f"\033[96m[assistant]\033[0m {text}", flush=True)
+        if not self.speak_enabled or not text.strip():
+            return
+        try:
+            # Blocking on purpose: the mic must not hear our own reply.
+            subprocess.run(["say", "-v", self.voice, "-r", "210", text], check=False)
+        except Exception as e:
+            print(f"[voice] say failed: {e}", file=sys.stderr)
+
+    # ---------- mic capture ----------
+
+    def _record_push_to_talk(self) -> np.ndarray | None:
+        import sounddevice as sd
+
+        frames: list[np.ndarray] = []
+        stop = threading.Event()
+
+        def wait_enter() -> None:
+            sys.stdin.readline()
+            stop.set()
+
+        input("press Enter to start talking... ")
+        t = threading.Thread(target=wait_enter, daemon=True)
+        t.start()
+        print("\033[92m[listening — Enter to stop]\033[0m", flush=True)
+        try:
+            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
+                while not stop.is_set():
+                    block, _ = stream.read(960)
+                    frames.append(block.copy())
+        except Exception as e:
+            print(f"[voice] mic error: {e} — grant Microphone permission to this terminal", file=sys.stderr)
+            return None
+        if not frames:
+            return None
+        return np.concatenate(frames).reshape(-1)
+
+    def _record_auto(self) -> np.ndarray | None:
+        """Energy-VAD: arm on speech, stop on ~0.9s of silence."""
+        import sounddevice as sd
+
+        block_n = 480  # 30 ms
+        try:
+            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
+                # Measure ambient noise (~0.5s) to set the speech threshold.
+                floor_samples: list[float] = []
+                for _ in range(16):
+                    block, _ = stream.read(block_n)
+                    floor_samples.append(float(np.sqrt(np.mean(block * block))))
+                floor = float(np.mean(floor_samples)) if floor_samples else 0.0
+                thresh = max(floor * 3.5, 0.006)
+
+                frames: list[np.ndarray] = []
+                armed_streak = 0
+                silent_streak = 0
+                speech = False
+                deadline = time.time() + 15.0  # give up if nobody talks
+                max_deadline = deadline + 45.0
+                print("\033[92m[listening]\033[0m", flush=True)
+                while time.time() < max_deadline:
+                    block, _ = stream.read(block_n)
+                    rms = float(np.sqrt(np.mean(block * block)))
+                    if not speech:
+                        if rms <= thresh:
+                            armed_streak = 0
+                            if time.time() > deadline:
+                                return None
+                            continue
+                        armed_streak += 1
+                        if armed_streak < 3:
+                            continue
+                        speech = True
+                    frames.append(block.copy())
+                    if rms < thresh * 0.8:
+                        silent_streak += 1
+                        if silent_streak >= 30:  # ~0.9s of silence ends the utterance
+                            break
+                    else:
+                        silent_streak = 0
+        except Exception as e:
+            print(f"[voice] mic error: {e} — grant Microphone permission to this terminal", file=sys.stderr)
+            return None
+        if not speech or not frames:
+            return None
+        return np.concatenate(frames).reshape(-1)
+
+    # ---------- STT / router / pilot ----------
+
+    def transcribe(self, audio: np.ndarray) -> str:
+        if self._mlx_whisper is None:
+            if not self._whisper_warned:
+                print("[voice] mlx-whisper not installed: .venv/bin/pip install mlx-whisper", file=sys.stderr)
+                self._whisper_warned = True
+            return ""
+        try:
+            res = self._mlx_whisper.transcribe(
+                audio,
+                path_or_hf_repo=self.whisper_repo,
+                condition_on_previous_text=False,
+                verbose=False,
+            )
+            return str(res.get("text") or "").strip()
+        except Exception as e:
+            print(f"[voice] transcription failed: {e}", file=sys.stderr)
+            return ""
+
+    def route(self, text: str) -> dict[str, Any]:
+        msgs = self.history[-6:] + [{"role": "user", "content": text}]
+        try:
+            raw = call_llm(provider=self.provider, model=self.model, messages=msgs,
+                           system_prompt=ROUTER_PROMPT)
+        except Exception as e:
+            return {"mode": "chat", "answer": f"I couldn't reach the language model: {e}"}
+        try:
+            start = raw.find("{")
+            obj = json.loads(raw[start:]) if start >= 0 else {}
+        except Exception:
+            obj = {}
+        mode = str(obj.get("mode") or "").lower()
+        if mode not in ("task", "chat", "exit"):
+            return {"mode": "chat", "answer": raw.strip()[:400] or "I didn't understand that."}
+        return obj
+
+    def run_task(self, goal: str) -> dict[str, Any]:
+        record_dir = None
+        if self.record:
+            slug = "".join(c if c.isalnum() else "-" for c in goal.lower())[:40].strip("-")
+            record_dir = Path.home() / ".mac-cua" / "datasets" / f"{int(time.time())}-voice-{slug}"
+        return run_agent_task(
+            goal,
+            provider=self.provider,
+            model=self.model,
+            vision=self.vision,
+            max_steps=self.max_steps,
+            record_dir=record_dir,
+        )
+
+    def handle_utterance(self, text: str) -> bool:
+        """Route + act on one utterance. Returns False when the session should end."""
+        print(f"\033[93m[you]\033[0m {text}", flush=True)
+        r = self.route(text)
+        mode = r.get("mode")
+        if mode == "exit":
+            self.say("Goodbye.")
+            return False
+        if mode == "task":
+            goal = str(r.get("goal") or text).strip()
+            self.say("On it.")
+            res = self.run_task(goal)
+            if res.get("ok"):
+                reply = str(res.get("summary") or "Done.").strip()
+                self.say(reply[:500] if reply else "Done.")
+            else:
+                self.say(f"I couldn't finish that — stopped because: {res.get('stop_reason', 'unknown')}.")
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content":
+                                 f"[ran task: {goal}] -> {'ok' if res.get('ok') else res.get('stop_reason')}"})
+            return True
+        answer = str(r.get("answer") or "I don't have an answer for that.").strip()
+        self.say(answer)
+        self.history.append({"role": "user", "content": text})
+        self.history.append({"role": "assistant", "content": answer})
+        return True
+
+    # ---------- main loop ----------
+
+    def serve(self, ptt: bool = False) -> int:
+        self.say("Voice assistant ready. Talk to me.")
+        while True:
+            try:
+                audio = self._record_push_to_talk() if ptt else self._record_auto()
+            except KeyboardInterrupt:
+                break
+            if audio is None or audio.size == 0:
+                continue
+            text = self.transcribe(audio)
+            if not text:
+                print("[voice] (nothing heard)", flush=True)
+                continue
+            try:
+                if not self.handle_utterance(text):
+                    break
+            except KeyboardInterrupt:
+                break
+            except Exception as e:
+                print(f"[voice] utterance failed: {e}", file=sys.stderr)
+                self.say("Something went wrong on that one.")
+        return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="mac-cua voice assistant (mic -> agent -> spoken replies)")
+    ap.add_argument("--ptt", action="store_true", help="Push-to-talk (Enter toggles recording) instead of auto-VAD")
+    ap.add_argument("--text", default=None, help="Process one typed utterance and exit (no mic)")
+    ap.add_argument("--voice", default="Samantha", help="macOS `say` voice (see: say -v '?')")
+    ap.add_argument("--whisper", default=DEFAULT_WHISPER, help="mlx-whisper HF repo")
+    ap.add_argument("--provider", default="auto",
+                    choices=["auto", "deepseek", "gemini", "anthropic", "openrouter", "openai", "ollama"])
+    ap.add_argument("--model", default=None, help="LLM model for the router and pilot")
+    ap.add_argument("--vision", action="store_true", help="Attach screenshots to pilot LLM calls")
+    ap.add_argument("--max-steps", type=int, default=50)
+    ap.add_argument("--record", action="store_true", help="Record each task run into ~/.mac-cua/datasets")
+    ap.add_argument("--no-speak", action="store_true", help="Print replies instead of speaking them")
+    args = ap.parse_args()
+
+    va = VoiceAssistant(
+        whisper_repo=args.whisper,
+        voice=args.voice,
+        provider=args.provider,
+        model=args.model,
+        vision=args.vision,
+        max_steps=args.max_steps,
+        record=args.record,
+        speak=not args.no_speak,
+    )
+    if args.text is not None:
+        return 0 if va.handle_utterance(args.text) else 0
+    return va.serve(ptt=args.ptt)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
