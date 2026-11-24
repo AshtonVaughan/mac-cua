@@ -166,11 +166,13 @@ TASKS: list[dict] = [
     },
     {
         "id": "cross_app_carry",
-        "goal": ("Open Calculator and compute 25*4. Then open TextEdit, type 'Result: ', "
+        # 'battery-' marker prefix: every TextEdit doc the battery writes
+        # carries it, so quit_app(battery_docs_ok=True) can clean litter.
+        "goal": ("Open Calculator and compute 25*4. Then open TextEdit, type 'battery-result: ', "
                  "paste the computed value after it, then select the whole line and copy it "
                  "to the clipboard"),
         "setup": lambda: (reset_calculator(), quit_app("TextEdit", battery_docs_ok=True)),
-        "check": lambda: check_clipboard("Result: 100"),
+        "check": lambda: check_clipboard("battery-result: 100"),
     },
     {
         "id": "safari_example",
@@ -200,10 +202,10 @@ TASKS: list[dict] = [
     },
     {
         "id": "textedit_lines",
-        "goal": ("Open TextEdit, create a new document, type 'alpha', press Return, "
-                 "type 'beta', then select all and copy the text to the clipboard"),
+        "goal": ("Open TextEdit, create a new document, type 'battery-alpha', press Return, "
+                 "type 'battery-beta', then select all and copy the text to the clipboard"),
         "setup": lambda: quit_app("TextEdit", battery_docs_ok=True),
-        "check": lambda: check_clipboard("alpha\nbeta"),
+        "check": lambda: check_clipboard("battery-alpha\nbattery-beta"),
     },
     {
         "id": "notes_write",
