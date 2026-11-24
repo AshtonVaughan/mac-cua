@@ -213,6 +213,24 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "cua_task_status",
+        "description": "Poll an async cua_task job: returns running/finished/error plus the full pilot result when done.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["job_id"],
+            "properties": {"job_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "cua_task_cancel",
+        "description": "Cancel a running async cua_task job by tripping the hardware kill switch (the pilot aborts at its next step).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["job_id"],
+            "properties": {"job_id": {"type": "string"}},
+        },
+    },
+    {
         "name": "cua_batch",
         "description": "Execute a speculative sequence of actions (click, type, key, drag, scroll, sleep, assert_app, wait_for_change) in a single round-trip. Aborts automatically on kill switch or human mouse override.",
         "inputSchema": {
@@ -289,6 +307,7 @@ TOOLS = [
                 "trace_file": {"type": "string", "description": "Optional path to persist the full result incl. every step's trace."},
                 "record_dir": {"type": "string", "description": "Optional dir to record the run as an MLX training episode (steps.jsonl + meta.json)."},
                 "record": {"type": "boolean", "default": False, "description": "Auto-record into ~/.mac-cua/datasets/<ts>-<slug> so the run feeds the default training corpus."},
+                "async": {"type": "boolean", "default": False, "description": "Return a job_id immediately instead of blocking — poll with cua_task_status, cancel with cua_task_cancel."},
             },
         },
     },
@@ -307,6 +326,13 @@ TOOLS = [
 ]
 
 _task_lock = threading.Lock()
+
+# Async pilot jobs: cua_task with async=true returns a job_id immediately;
+# cua_task_status polls it, cua_task_cancel trips the kill switch for it.
+_jobs: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
+_job_seq = [0]
+
 
 TOOL_TO_RPC = {
     "cua_status": "status",
@@ -357,15 +383,8 @@ def dispatch(name: str, args: dict):
         except ValueError as e:
             return {"error": str(e)}
 
-        # Two pilots at once would fight over the shared refCache and the
-        # physical cursor — each can remap the other's @uN refs mid-flight.
-        # Fail fast instead of silently targeting the wrong control.
-        if not _task_lock.acquire(blocking=False):
-            return {"error": "a pilot task is already running; wait for it or trip the kill switch"}
-
-        try:
-            return run_agent_task(
-                str(args["goal"]),
+        def _task_kwargs():
+            return dict(
                 provider=str(args.get("provider") or "auto"),
                 model=args.get("model"),
                 mode=str(args.get("mode") or "fast"),
@@ -378,8 +397,66 @@ def dispatch(name: str, args: dict):
                 verify_done=not args.get("no_verify", False),
                 reflect=not args.get("no_reflect", False),
             )
+
+        # Two pilots at once would fight over the shared refCache and the
+        # physical cursor — each can remap the other's @uN refs mid-flight.
+        # Fail fast instead of silently targeting the wrong control.
+        if not _task_lock.acquire(blocking=False):
+            return {"error": "a pilot task is already running; wait for it or trip the kill switch"}
+
+        if args.get("async"):
+            _job_seq[0] += 1
+            job_id = f"task-{_job_seq[0]}-{int(time.time())}"
+            with _jobs_lock:
+                _jobs[job_id] = {"state": "running", "goal": str(args["goal"]),
+                                 "started_at": time.time(), "result": None}
+
+            def _job_run():
+                try:
+                    res = run_agent_task(str(args["goal"]), **_task_kwargs())
+                    with _jobs_lock:
+                        _jobs[job_id]["state"] = "finished"
+                        _jobs[job_id]["result"] = res
+                except Exception as e:
+                    with _jobs_lock:
+                        _jobs[job_id]["state"] = "error"
+                        _jobs[job_id]["result"] = {"ok": False, "error": str(e)}
+                finally:
+                    _task_lock.release()
+
+            t = threading.Thread(target=_job_run, daemon=True)
+            _task_threads.append(t)
+            t.start()
+            return {"ok": True, "job_id": job_id, "async": True,
+                    "poll": f"cua_task_status job_id={job_id}"}
+
+        try:
+            return run_agent_task(str(args["goal"]), **_task_kwargs())
         finally:
             _task_lock.release()
+    if name == "cua_task_status":
+        job_id = str(args.get("job_id") or "")
+        with _jobs_lock:
+            job = _jobs.get(job_id)
+        if not job:
+            return {"ok": False, "error": f"unknown job_id '{job_id}'"}
+        out = {"ok": True, "job_id": job_id, "state": job["state"],
+               "goal": job["goal"], "elapsed_s": round(time.time() - job["started_at"], 1)}
+        if job["state"] != "running":
+            out["result"] = job["result"]
+        return out
+    if name == "cua_task_cancel":
+        job_id = str(args.get("job_id") or "")
+        with _jobs_lock:
+            job = _jobs.get(job_id)
+        if not job:
+            return {"ok": False, "error": f"unknown job_id '{job_id}'"}
+        if job["state"] != "running":
+            return {"ok": True, "job_id": job_id, "state": job["state"], "note": "already finished"}
+        # The pilot checks the kill switch between every step — tripping it is
+        # the cancellation path (the job lands state=finished, ok:false).
+        ks = _client().rpc("trigger_kill_switch", {"reason": f"MCP cancel of {job_id}"})
+        return {"ok": True, "job_id": job_id, "cancel_sent": True, "kill_switch": ks}
     if name == "cua_teach_icon":
         act = args.get("action", "teach")
         if act == "list":
@@ -470,7 +547,7 @@ def main() -> int:
             reply(mid, {
                 "protocolVersion": params.get("protocolVersion", "2024-11-05"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "mac-cua", "version": "1.2.0"},
+                "serverInfo": {"name": "mac-cua", "version": "1.3.0"},
             })
         elif method in ("initialized", "notifications/initialized"):
             pass
