@@ -60,9 +60,16 @@ def quit_app(name: str) -> None:
         print(f"  !! {name} has {unsaved} unsaved document(s) — "
               f"leaving it running rather than discarding work", flush=True)
         return
-    subprocess.run(["osascript", "-e",
-                    f'tell application "{name}" to quit saving no'],
-                   capture_output=True, timeout=10)
+    for _ in range(2):
+        try:
+            subprocess.run(["osascript", "-e",
+                            f'tell application "{name}" to quit saving no'],
+                           capture_output=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            # AppleEvents can stall while the app is mid-launch — retry once.
+            time.sleep(1.5)
+            continue
+        break
     subprocess.run(["killall", name], capture_output=True)
 
 
@@ -254,7 +261,7 @@ def main() -> int:
             verify_done=not args.no_verify,
         )
         elapsed = time.time() - t0
-        check_ok, check_msg = t["check"]()
+        check_ok, check_msg = spec["check"]()
         passed = bool(r.get("ok")) and check_ok
         results.append({
             "id": t["id"],
