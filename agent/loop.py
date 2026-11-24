@@ -1111,7 +1111,7 @@ def main() -> int:
     record_dir = Path(args.record_dir) if args.record_dir else None
     if args.record and record_dir is None:
         slug = re.sub(r"[^a-z0-9]+", "-", args.goal.lower())[:40].strip("-") or "task"
-        record_dir = Path.home() / ".mac-cua" / "datasets" / f"{int(time.time())}-{slug}"
+        record_dir = Path.home() / ".mac-cua" / "datasets" / f"{int(time.time())}-{slug}-{os.getpid()}"
 
     res = run_agent_task(
         args.goal,
