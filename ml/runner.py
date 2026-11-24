@@ -86,6 +86,7 @@ class MacCUAPolicyRunner:
         max_fps: float = 10.0,
         dry_run: bool = True,
         min_conf: float = 0.25,
+        app: str | None = None,
         status_file: Path | None = None,
     ) -> dict[str, Any]:
         min_interval = 1.0 / max(0.5, max_fps)
@@ -108,6 +109,13 @@ class MacCUAPolicyRunner:
         write_status(True)
         prev_action: dict[str, Any] | None = None
         with MacCUA(auto_start=True) as mac:
+            if app:
+                fr = mac.focus(app, launch=True)
+                if not fr.get("focused"):
+                    return {"ok": False, "model": self.model_dir.name, "dry_run": dry_run,
+                            "error": f"could not focus app {app!r}", "trace": trace,
+                            "stop_reason": "focus_failed"}
+                time.sleep(0.5)
             for step in range(max_steps):
                 t_loop = time.perf_counter()
                 # Check hardware kill switch before every single step
@@ -143,12 +151,16 @@ class MacCUAPolicyRunner:
                         break
                     try:
                         t = pred["type"]
+                        # click_and_verify for point actions: the daemon checks a
+                        # real screen delta and micro-zoom retries a missed click,
+                        # so the local pilot gets the same self-correction the
+                        # LLM pilot relies on.
                         if t == "click":
-                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], use_ax=False)
+                            exec_res = mac.click_and_verify(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], use_ax=True)
                         elif t == "right_click":
-                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], button="right", use_ax=False)
+                            exec_res = mac.click_and_verify(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], button="right", use_ax=True)
                         elif t == "double_click":
-                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], clicks=2, use_ax=False)
+                            exec_res = mac.click_and_verify(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], clicks=2, use_ax=True)
                         elif t == "scroll":
                             exec_res = mac.scroll(dy=pred["scroll_dy"])
                         elif t == "key":
@@ -185,6 +197,7 @@ def main() -> int:
     ap.add_argument("--max-steps", type=int, default=15)
     ap.add_argument("--fps", type=float, default=10.0)
     ap.add_argument("--live", action="store_true", help="Actually execute clicks/keys (default is safe dry-run)")
+    ap.add_argument("--app", default=None, help="Focus (and launch) this app before running — the context the policy was trained on")
     ap.add_argument("--status-file", default=None)
     args = ap.parse_args()
 
@@ -200,6 +213,7 @@ def main() -> int:
         max_steps=args.max_steps,
         max_fps=args.fps,
         dry_run=not args.live,
+        app=args.app,
         status_file=Path(args.status_file) if args.status_file else None,
     )
     print(json.dumps(res, indent=2))
