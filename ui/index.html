@@ -1061,13 +1061,26 @@ async function refreshEpisodes() {
     $("epList").innerHTML = `<div class="mini-row" style="color:var(--muted)">No episodes recorded yet.</div>`;
     return;
   }
-  $("epList").innerHTML = eps.map((e) =>
-    `<div class="mini-row" data-task="${(e.task || "").replace(/"/g, "&quot;")}" title="Click to filter training by this task">
-      <span>${e.task || e.episode_id}</span>
-      <span style="color:#6ee7b7">${e.steps || 0} steps · ${e.grid_cols || 24}×${e.grid_rows || 14}</span>
-    </div>`
-  ).join("");
-  $("epList").querySelectorAll(".mini-row[data-task]").forEach((row) => {
+  // Build nodes, never innerHTML with episode text: recorded task names/goals
+  // are attacker-controlled strings (a Studio caller sets them), so injecting
+  // markup would run script in every operator's browser.
+  const list = $("epList");
+  list.textContent = "";
+  for (const e of eps) {
+    const row = document.createElement("div");
+    row.className = "mini-row";
+    const task = e.task || "";
+    row.dataset.task = task;
+    row.title = "Click to filter training by this task";
+    const name = document.createElement("span");
+    name.textContent = task || e.episode_id || "";
+    const meta = document.createElement("span");
+    meta.style.color = "#6ee7b7";
+    meta.textContent = `${e.steps || 0} steps · ${e.grid_cols || 24}×${e.grid_rows || 14}`;
+    row.append(name, meta);
+    list.appendChild(row);
+  }
+  list.querySelectorAll(".mini-row[data-task]").forEach((row) => {
     row.onclick = () => { $("mlTaskFilter").value = row.dataset.task; };
   });
 }
