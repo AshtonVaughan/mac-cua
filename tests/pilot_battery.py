@@ -79,6 +79,16 @@ TASKS: list[dict] = [
         "check": lambda: check_clipboard("battery-check-42"),
     },
     {
+        "id": "cross_app_carry",
+        "goal": ("Open Calculator and compute 25*4. Then open TextEdit, type 'Result: ', "
+                 "paste the computed value after it, then select the whole line and copy it "
+                 "to the clipboard"),
+        "setup": lambda: (reset_calculator(), subprocess.run(
+            ["osascript", "-e", 'tell application "TextEdit" to quit'],
+            capture_output=True, timeout=10)),
+        "check": lambda: check_clipboard("Result: 100"),
+    },
+    {
         "id": "safari_example",
         "goal": "Open Safari and navigate to https://example.com",
         "setup": lambda: None,
