@@ -2920,7 +2920,7 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         let outDir = params["output_dir"] as? String
         let incImg = (params["include_images"] as? Bool) ?? false
         let recSynth = (params["record_synthetic"] as? Bool) ?? false
-        return try engine.recorder.start(
+        var resp = try engine.recorder.start(
             task: task,
             outputDir: outDir,
             includeImages: incImg,
@@ -2930,6 +2930,11 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             microSub: engine.microSub,
             bounds: engine.lastGridOriginBounds
         )
+        if engine.sigImg == nil {
+            resp["embeddings_missing"] = true
+            resp["warning"] = "SigLIP2Image.mlmodelc not installed — recorded steps save empty state embeddings (trained policies see zeros); run scripts/setup_models.sh"
+        }
+        return resp
 
     case "record_stop":
         return engine.recorder.stop()
@@ -3068,7 +3073,11 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
 
         var refinedPt = pt
         var matchedLabel = ""
-        if let live4k = engine.screenStream.grabLatest(maxPixelWidth: nil) {
+        // grabLatest rejects stale frames; with no fresh ring frame fall back to an
+        // authoritative one-shot capture or the micro-zoom is silently skipped and
+        // attempt2 re-clicks the same missed point.
+        if let live4k = engine.screenStream.grabLatest(maxPixelWidth: nil)
+            ?? (try? captureScreenSCK(displayIndex: engine.screenStream.displayIndex)) {
             let b = live4k.logicalBounds
             let patchW: CGFloat = min(b.width, 200.0)
             let patchH: CGFloat = min(b.height, 200.0)
