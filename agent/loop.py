@@ -765,10 +765,26 @@ def run_agent_task(
                         exec_res = {"error": "teach_icon requires 'label'"}
                     else:
                         tk2: dict[str, Any] = {"label": str(act["label"])}
-                        for k in ("id", "ref", "cell", "x", "y", "size"):
-                            if k in act and act[k] is not None:
-                                tk2[k] = act[k]
-                        exec_res = mac.rpc("teach_icon", tk2)
+                        # Resolve refs against the observation the model just
+                        # saw — the daemon's refCache can be rebuilt by a
+                        # Studio/remote refresh in between, remapping @uN to a
+                        # different element. A concrete box is stable.
+                        if act.get("ref"):
+                            want = str(act["ref"]).lstrip("@")
+                            box = next(
+                                (e.get("box") for e in (obs.get("elements") or [])
+                                 if str(e.get("ref") or "").lstrip("@") == want),
+                                None)
+                            if isinstance(box, dict):
+                                tk2["box"] = {k: box[k] for k in ("x", "y", "w", "h") if k in box}
+                                exec_res = mac.rpc("teach_icon", tk2)
+                            else:
+                                exec_res = {"error": f"ref @{want} not found in the current observation"}
+                        else:
+                            for k in ("id", "cell", "x", "y", "size"):
+                                if k in act and act[k] is not None:
+                                    tk2[k] = act[k]
+                            exec_res = mac.rpc("teach_icon", tk2)
                 elif atype == "wait_for_change":
                     wk: dict[str, Any] = {"timeout_ms": max(200, min(15000, int(act.get("timeout_ms", 4000))))}
                     if act.get("min_delta") is not None:
