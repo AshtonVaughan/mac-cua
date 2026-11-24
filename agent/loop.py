@@ -859,13 +859,14 @@ def run_agent_task(
                 plan = [str(p)[:120] for p in act["plan"]][:12]
 
             # Re-check kill switch + stop signal right after the LLM wait,
-            # before touching mouse/keyboard
-            if stop_req["requested"]:
-                stop_reason = "interrupted"
-                break
+            # before touching mouse/keyboard. The stop flag is checked LAST so
+            # a Stop landing during the status RPC can't dispatch the action.
             ks = mac.status().get("kill_switch") or {}
             if ks.get("tripped"):
                 stop_reason = f"kill_switch: {ks.get('reason', '')}"
+                break
+            if stop_req["requested"]:
+                stop_reason = "interrupted"
                 break
 
             atype = str(act.get("action") or "").lower()
