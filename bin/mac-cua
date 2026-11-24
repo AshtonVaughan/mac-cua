@@ -174,7 +174,9 @@ def main() -> int:
             py = str(VENV_PY) if VENV_PY.is_file() else sys.executable
             rc = subprocess.call([py, "-c", "import sounddevice, mlx_whisper"],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            check("voice", rc == 0, "mic STT + `mac-cua voice` ready" if rc == 0 else
+            # Optional extra: a missing voice package must not fail doctor.
+            check("voice", True if rc == 0 else "skip",
+                  "mic STT + `mac-cua voice` ready" if rc == 0 else
                   "optional: .venv/bin/pip install sounddevice mlx-whisper for `mac-cua voice`")
         except Exception:
             check("voice", "skip",
