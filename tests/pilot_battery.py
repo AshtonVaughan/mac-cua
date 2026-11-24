@@ -318,6 +318,11 @@ def main() -> int:
                 if prev is None:
                     subprocess.run(["defaults", "delete", domain, key],
                                    capture_output=True)
+                elif prev in ("0", "1"):
+                    # Plain `defaults write` would store "0"/"1" as a string.
+                    subprocess.run(["defaults", "write", domain, key, "-bool",
+                                    "true" if prev == "1" else "false"],
+                                   capture_output=True)
                 else:
                     subprocess.run(["defaults", "write", domain, key, prev],
                                    capture_output=True)
