@@ -78,6 +78,7 @@ Respond with STRICTLY ONE valid JSON object (no markdown fences, no extra prose)
 - {"thought": "...", "action": "key", "combo": "cmd+c"}
 - {"thought": "...", "action": "scroll", "dy": -5}
 - {"thought": "...", "action": "drag", "from_cell": "C4", "to_cell": "J4"}
+- {"thought": "...", "action": "note", "text": "important fact to remember"}  # persists across the whole task
 - {"thought": "...", "action": "apps", "filter": "calc"}
 - {"thought": "...", "action": "clipboard_get"}
 - {"thought": "...", "action": "clipboard_set", "text": "hello"}
@@ -647,6 +648,9 @@ def run_agent_task(
     stop_reason = "max_steps"
     summary = ""
     plan: list[str] = []
+    # Structured task state: durable facts the model chooses to remember,
+    # surfaced in every prompt (survives the 8-message history window).
+    notes: list[str] = []
     shot_path = Path("/tmp/mac-cua-agent-step.png")
 
     # Pilot state: stuck detection + recovery accounting
@@ -821,6 +825,8 @@ def run_agent_task(
             user_msg = f"Goal: {goal}\nStep {step + 1}/{max_steps}{budget_txt}"
             if plan:
                 user_msg += f"\nCurrent plan: {json.dumps(plan)}"
+            if notes:
+                user_msg += f"\nYour notes (durable memory): {json.dumps(notes[-12:])}"
 
             # STUCK injection: repeated no-change or repeated errors gets a hard
             # warning + compact trace, plus (bounded) an LLM coach strategy.
@@ -829,6 +835,11 @@ def run_agent_task(
                 if stuck_events > 3:
                     stop_reason = "stuck_no_progress"
                     break
+                # Recovery ladder: first stuck = warning+coach; second = force
+                # a replan (clear the plan so the model rebuilds strategy
+                # instead of grinding the same sub-goal).
+                if stuck_events >= 2:
+                    plan = []
                 hint: str | None = None
                 if reflect and mock_plan is None and reflections < 3:
                     try:
@@ -898,7 +909,15 @@ def run_agent_task(
                 break
 
             if isinstance(act.get("plan"), list):
-                plan = [str(p)[:120] for p in act["plan"]][:12]
+                # Plan items may be strings or {step, status}; render statuses
+                # so the model tracks which sub-goals are actually done.
+                plan = []
+                for p in act["plan"][:12]:
+                    if isinstance(p, dict):
+                        st = "done" if str(p.get("status", "")).lower() in ("done", "complete", "completed") else "todo"
+                        plan.append(f"[{'x' if st == 'done' else ' '}] {str(p.get('step', p))[:118]}")
+                    else:
+                        plan.append(str(p)[:120])
 
             # Re-check kill switch + stop signal right after the LLM wait,
             # before touching mouse/keyboard. The stop flag is checked first
@@ -1114,6 +1133,14 @@ def run_agent_task(
                     exec_res = {"text": mac.clipboard_get()}
                 elif atype == "clipboard_set":
                     exec_res = mac.clipboard_set(str(act.get("text") or ""))
+                elif atype == "note":
+                    # Durable pilot memory: facts the model chooses to keep are
+                    # replayed in every prompt (unlike the 8-message window).
+                    text = str(act.get("text") or "").strip()[:200]
+                    if text:
+                        notes.append(text)
+                        del notes[:-12]
+                    exec_res = {"ok": True, "notes": len(notes)}
                 elif atype == "wait":
                     ms = max(50, min(5000, int(act.get("ms", 400))))
                     time.sleep(ms / 1000.0)
