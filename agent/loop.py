@@ -154,10 +154,11 @@ def task_touched_clipboard(trace: list[dict[str, Any]], goal: str) -> bool:
     clipboard task), and on macOS only cmd+c/x/v copy (ctrl+c is terminal SIGINT).
     If the agent never copied, the verifier doesn't need the contents anyway."""
     combos = ("cmd+c", "cmd+v", "cmd+x")
-    # Menu items lead with the verb ("Copy", "Paste and Match Style"); app and
-    # control names containing the substring ("Shortcuts", "Final Cut Pro",
-    # "CopyClip") do not — anchor to the start to avoid false admission.
-    label_re = re.compile(r"^\s*(copy|cut|paste)\b", re.IGNORECASE)
+    # Clipboard verbs at the START ("Copy", "Paste and Match Style") or END
+    # ("Click to copy") of the label. Substring words in the middle belong to
+    # app/control names ("Shortcuts", "Final Cut Pro", "CopyClip") — excluded.
+    label_re = re.compile(r"^\s*(copy|cut|paste)\b|\b(copy|cut|paste)\s*[.!…:]*\s*$", re.IGNORECASE)
+    click_ops = ("click", "click_cell", "click_and_verify")
 
     def norm_combo(v: Any) -> str:
         return str(v or "").lower().replace("command", "cmd")
@@ -179,20 +180,25 @@ def task_touched_clipboard(trace: list[dict[str, Any]], goal: str) -> bool:
             if isinstance(c, dict) and c.get("label"):
                 out.append(str(c["label"]))
             for r in res.get("results") or []:
-                if isinstance(r, dict):
+                # Batch entries name their op — only clicks produce click labels.
+                # (a batched teach_icon also returns 'label' and must not count.)
+                if isinstance(r, dict) and str(r.get("op") or "").lower() in click_ops:
                     out.extend(click_labels(r.get("result")))
         return out
 
     for t in trace:
         act = t.get("action") or {}
+        atype = str(act.get("action") or "").lower()
         if is_clipboard_op(act):
             return True
         for sub in act.get("actions") or []:
             if isinstance(sub, dict) and is_clipboard_op(sub):
                 return True
-        # Menu clicks like Edit > Copy surface in the result's click label.
-        if any(label_re.search(l) for l in click_labels(t.get("result"))):
-            return True
+        # Menu clicks like Edit > Copy surface in the result's click label —
+        # only for click actions (teach_icon results carry 'label' too).
+        if atype in click_ops or atype == "batch":
+            if any(label_re.search(l) for l in click_labels(t.get("result"))):
+                return True
     return False
 
 
