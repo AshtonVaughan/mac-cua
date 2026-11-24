@@ -717,6 +717,10 @@ def run_agent_task(
                         "notes": notes,
                         "trace": trace,
                         "history_msgs": history_msgs[-24:],
+                        # Preserve the run's recorded training steps so a
+                        # resume+record exports the WHOLE episode, not just
+                        # the post-resume tail.
+                        "recorded_steps": recorded_steps if record else [],
                         "counters": {
                             "no_change_streak": no_change_streak,
                             "error_streak": error_streak,
@@ -777,6 +781,10 @@ def run_agent_task(
     # as a Shadow Recorder episode, so successful runs become MLX training data.
     record = record_dir is not None
     recorded_steps: list[dict[str, Any]] = []
+    if resume_state:
+        recorded_steps.extend(
+            s for s in (resume_state.get("recorded_steps") or []) if isinstance(s, dict)
+        )
     run_error = ""
 
     def record_step(act: dict[str, Any], exec_res: Any, obs: dict[str, Any], atype: str) -> None:
