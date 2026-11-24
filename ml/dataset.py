@@ -22,22 +22,28 @@ ACTION_TO_IDX = {a: i for i, a in enumerate(ACTION_TYPES)}
 POINT_ACTIONS = {"click", "right_click", "double_click", "scroll"}
 
 
-def normalize_grid_tensor(grid_raw: Any, rows: int, cols: int) -> np.ndarray:
-    """Convert nested list [R][C][9] into normalized float32 NHWC tensor."""
+def normalize_grid_tensor(grid_raw: Any, rows: int, cols: int, channels: int = 11) -> np.ndarray:
+    """Convert nested list [R][C][D] into normalized float32 NHWC tensor.
+    v2 tensors have 11 channels ([..., role_idx, rel_cx, rel_cy, label_hash,
+    box_area]); v1 episodes carry 9 channels ([..., top_idx, rel_cx, rel_cy])
+    and zero-pad the two new channels."""
     arr = np.asarray(grid_raw, dtype=np.float32)
-    if arr.shape != (rows, cols, 9):
-        out = np.zeros((rows, cols, 9), dtype=np.float32)
+    src_depth = arr.shape[2] if arr.ndim == 3 else 0
+    if arr.shape != (rows, cols, channels):
+        out = np.zeros((rows, cols, channels), dtype=np.float32)
         if arr.ndim == 3:
             rr = min(rows, arr.shape[0])
             cc = min(cols, arr.shape[1])
-            dd = min(9, arr.shape[2])
+            dd = min(channels, arr.shape[2])
             out[:rr, :cc, :dd] = arr[:rr, :cc, :dd]
         arr = out
     else:
         arr = arr.copy()
-    # Channel 5 = element count, channel 6 = top_idx; scale to ~[0, 1]
+    # Channel 5 = element count, channel 6 = top_idx (v1) or role_idx/16 (v2);
+    # scale v1's unstable index to ~[0, 1] so old data stays sane.
     arr[:, :, 5] = np.log1p(np.maximum(0.0, arr[:, :, 5])) / 3.0
-    arr[:, :, 6] = np.clip(arr[:, :, 6] / 200.0, 0.0, 1.0)
+    if src_depth <= 9:
+        arr[:, :, 6] = np.clip(arr[:, :, 6] / 200.0, 0.0, 1.0)
     return arr
 
 
@@ -91,6 +97,7 @@ class EpisodeDataset:
     step_episode: np.ndarray    # (N,) int32 — index into episode_ids per step
     task_idx: np.ndarray        # (N,) int32 — index into task_vocab per step
     task_vocab: list[str]
+    grid_channels: int
 
     @property
     def size(self) -> int:
@@ -183,6 +190,7 @@ def load_dataset(
     inferred_rows = target_rows
     inferred_cols = target_cols
     inferred_micro = 5
+    inferred_channels: int | None = None
     key_set: set[str] = set()
 
     for ep in ep_dirs:
@@ -199,6 +207,9 @@ def load_dataset(
                     inferred_rows = int(g.get("rows", 14))
                     inferred_cols = int(g.get("cols", 24))
                     inferred_micro = int(g.get("micro_sub", 5))
+                shp = obj.get("grid_tensor_shape")
+                if isinstance(shp, list) and len(shp) == 3:
+                    inferred_channels = max(inferred_channels or 0, int(shp[2]))
                 act = obj.get("action") or {}
                 if act.get("type") == "key":
                     key_set.add(format_key_token(act))
@@ -210,6 +221,7 @@ def load_dataset(
 
     rows = int(inferred_rows or 14)
     cols = int(inferred_cols or 24)
+    channels = int(inferred_channels or 11)
     key_vocab = ["<none>"] + sorted(key_set)
     key_to_idx = {k: i for i, k in enumerate(key_vocab)}
     task_vocab = sorted({t for _, _, t in raw_episodes})
@@ -233,7 +245,7 @@ def load_dataset(
                 fixed[:n] = emb[:n]
                 emb = fixed
 
-            grid = normalize_grid_tensor(st.get("grid_tensor"), rows=rows, cols=cols)
+            grid = normalize_grid_tensor(st.get("grid_tensor"), rows=rows, cols=cols, channels=channels)
             act = st.get("action") or {}
             atype = str(act.get("type", "click"))
             a_idx = ACTION_TO_IDX.get(atype, 0)
@@ -278,4 +290,5 @@ def load_dataset(
         step_episode=np.asarray(step_eps, dtype=np.int32),
         task_idx=np.asarray(step_tasks, dtype=np.int32),
         task_vocab=task_vocab,
+        grid_channels=channels,
     )

@@ -42,6 +42,7 @@ class MacCUAPolicy(nn.Module):
         conv_dim: int = 64,
         num_tasks: int = 0,
         task_dim: int = 32,
+        grid_channels: int = 9,
     ) -> None:
         super().__init__()
         self.grid_rows = grid_rows
@@ -68,8 +69,10 @@ class MacCUAPolicy(nn.Module):
         self.ctx_proj = nn.Linear(ctx_dim, hidden_dim) if ctx_dim != hidden_dim else None
         self.ctx_fc2 = nn.Linear(hidden_dim, hidden_dim)
 
-        # CoordConv (9 grid channels + 2 normalized x/y coord channels = 11) + learnable 2D pos emb
-        self.conv_in = nn.Conv2d(11, conv_dim, kernel_size=3, padding=1)
+        self.grid_channels = grid_channels
+
+        # CoordConv (grid_channels + 2 normalized x/y coord channels) + learnable 2D pos emb
+        self.conv_in = nn.Conv2d(grid_channels + 2, conv_dim, kernel_size=3, padding=1)
         self.pos_emb = mx.random.normal((1, grid_rows, grid_cols, conv_dim)) * 0.05
         self.film_proj = nn.Linear(hidden_dim, conv_dim * 2)
         self.conv_res = nn.Conv2d(conv_dim, conv_dim, kernel_size=3, padding=1)
@@ -156,6 +159,7 @@ class MacCUAPolicy(nn.Module):
             "conv_dim": self.conv_dim,
             "num_tasks": self.num_tasks,
             "task_dim": self.task_dim,
+            "grid_channels": self.grid_channels,
             **(extra_config or {}),
         }
         (model_dir / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
@@ -174,6 +178,7 @@ class MacCUAPolicy(nn.Module):
             conv_dim=int(cfg.get("conv_dim", 64)),
             num_tasks=int(cfg.get("num_tasks", 0)),
             task_dim=int(cfg.get("task_dim", 32)),
+            grid_channels=int(cfg.get("grid_channels", 9)),
         )
         model.load_weights(str(model_dir / "weights.safetensors"))
         mx.eval(model.parameters())

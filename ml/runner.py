@@ -30,6 +30,7 @@ class MacCUAPolicyRunner:
         self.rows = int(self.cfg["grid_rows"])
         self.cols = int(self.cfg["grid_cols"])
         self.micro_sub = int(self.cfg.get("micro_sub", 5))
+        self.channels = int(self.cfg.get("grid_channels", 9))
         self.action_types = list(self.cfg.get("action_types", ACTION_TYPES))
         self.key_vocab = list(self.cfg.get("key_vocab", ["<none>"]))
         # Goal-conditioned checkpoints carry the task vocab they trained on.
@@ -49,7 +50,7 @@ class MacCUAPolicyRunner:
         # Warm up MLX Metal shader graph once so step 0 runs in <1ms
         _w = self.model(
             mx.zeros((1, 768), dtype=mx.float32),
-            mx.zeros((1, self.rows, self.cols, 9), dtype=mx.float32),
+            mx.zeros((1, self.rows, self.cols, self.channels), dtype=mx.float32),
             mx.zeros((1, 10), dtype=mx.float32),
             mx.array([self._task_idx], dtype=mx.int32) if self.num_tasks > 0 else None,
         )
@@ -58,7 +59,7 @@ class MacCUAPolicyRunner:
     def predict(self, obs: dict[str, Any], prev_action: dict[str, Any] | None, step_frac: float) -> dict[str, Any]:
         t0 = time.perf_counter()
         emb = np.asarray(obs.get("state_embedding") or np.zeros(768), dtype=np.float32)[None, :]
-        grid = normalize_grid_tensor(obs.get("grid_tensor"), rows=self.rows, cols=self.cols)[None, :, :, :]
+        grid = normalize_grid_tensor(obs.get("grid_tensor"), rows=self.rows, cols=self.cols, channels=self.channels)[None, :, :, :]
         pctx = encode_prev_context(prev_action, step_frac)[None, :]
 
         out = self.model(

@@ -116,9 +116,9 @@ def evaluate_metrics(model: MacCUAPolicy, ds, idx: np.ndarray) -> dict[str, floa
     }
 
 
-def benchmark_inference_ms(model: MacCUAPolicy, rows: int, cols: int, runs: int = 40) -> float:
+def benchmark_inference_ms(model: MacCUAPolicy, rows: int, cols: int, channels: int = 9, runs: int = 40) -> float:
     s = mx.zeros((1, 768), dtype=mx.float32)
-    g = mx.zeros((1, rows, cols, 9), dtype=mx.float32)
+    g = mx.zeros((1, rows, cols, channels), dtype=mx.float32)
     p = mx.zeros((1, 10), dtype=mx.float32)
     t = mx.zeros((1,), dtype=mx.int32)
     # Warmup
@@ -183,6 +183,7 @@ def train_policy(
         num_actions=len(ACTION_TYPES),
         num_keys=len(ds.key_vocab),
         num_tasks=len(ds.task_vocab),
+        grid_channels=ds.grid_channels,
     )
     mx.eval(model.parameters())
 
@@ -226,7 +227,7 @@ def train_policy(
 
     tr_metrics = evaluate_metrics(model, ds, tr_idx)
     val_metrics = evaluate_metrics(model, ds, val_idx)
-    infer_ms = benchmark_inference_ms(model, ds.grid_rows, ds.grid_cols)
+    infer_ms = benchmark_inference_ms(model, ds.grid_rows, ds.grid_cols, ds.grid_channels)
     elapsed_s = round(time.perf_counter() - t0, 2)
 
     out_dir = models_dir / name
@@ -237,6 +238,7 @@ def train_policy(
         "action_types": ACTION_TYPES,
         "key_vocab": ds.key_vocab,
         "task_vocab": ds.task_vocab,
+        "grid_channels": ds.grid_channels,
         "episodes": ds.episode_ids,
         "num_steps": ds.size,
         "trained_at": time.strftime("%Y-%m-%dT%H:%M:%S"),

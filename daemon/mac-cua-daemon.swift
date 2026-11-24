@@ -2254,7 +2254,7 @@ final class ANEFuseEngine: @unchecked Sendable {
             }
         }
 
-        var gridTensor = Array(repeating: Array(repeating: [Float](repeating: 0, count: 9), count: gridCols), count: gridRows)
+        var gridTensor = Array(repeating: Array(repeating: [Float](repeating: 0, count: 11), count: gridCols), count: gridRows)
         var matchedEnt: UIEntity? = nil
         var bestArea = CGFloat.greatestFiniteMagnitude
         let evPt = CGPoint(x: event.x, y: event.y)
@@ -2270,9 +2270,11 @@ final class ANEFuseEngine: @unchecked Sendable {
             gridTensor[gr][gc][5] += 1.0
             if fused[i].conf >= gridTensor[gr][gc][4] {
                 gridTensor[gr][gc][4] = fused[i].conf
-                gridTensor[gr][gc][6] = Float(i + 1)
+                gridTensor[gr][gc][6] = Float(roleClassIndex(fused[i].role)) / 16.0
                 gridTensor[gr][gc][7] = Float(nmx * CGFloat(gridCols) - CGFloat(gc))
                 gridTensor[gr][gc][8] = Float(nmy * CGFloat(gridRows) - CGFloat(gr))
+                gridTensor[gr][gc][9] = Float(labelHashNorm(fused[i].label))
+                gridTensor[gr][gc][10] = Float(min(1.0, fused[i].normRect.width * fused[i].normRect.height))
             }
             if fused[i].screenRect.insetBy(dx: -4, dy: -4).contains(evPt) {
                 let area = fused[i].screenRect.width * fused[i].screenRect.height
@@ -2337,13 +2339,37 @@ final class ANEFuseEngine: @unchecked Sendable {
             "element_count": fused.count,
             "action": actionDict,
             "state_embedding": roundedEmb,
-            "grid_tensor_shape": [gridRows, gridCols, 9],
+            "grid_tensor_shape": [gridRows, gridCols, 11],
             "grid_tensor": roundedGrid,
         ]
         if let sp = saveImagePath {
             step["image"] = URL(fileURLWithPath: sp).lastPathComponent
         }
         return step
+    }
+
+    // Stable ML feature vocab for grid_tensor channel 6. Order is the wire
+    // contract — append only, never reorder (checkpoints encode indices).
+    static let roleClasses: [String] = [
+        "button", "checkbox", "combobox", "dialog", "image", "link", "list",
+        "menu", "menuitem", "radio", "scrollbar", "slider", "statictext",
+        "tab", "textfield", "window",
+    ]
+    func roleClassIndex(_ role: String) -> Int {
+        let r = role.lowercased()
+        for (i, c) in ANEFuseEngine.roleClasses.enumerated() where r.contains(c) {
+            return i
+        }
+        return ANEFuseEngine.roleClasses.count // "other" bucket
+    }
+    /// Deterministic label hash in [0,1] — FNV-1a, NOT Swift's per-process
+    /// randomized hash(), so episodes recorded on different boots agree.
+    func labelHashNorm(_ label: String) -> Float {
+        var h: UInt64 = 1469598103934665603
+        for b in label.lowercased().utf8 {
+            h ^= UInt64(b); h = h &* 1099511628211
+        }
+        return Float(h % 1024) / 1023.0
     }
 
     // observe() mutates shared scene state (refCache, tileCache,
@@ -2635,9 +2661,15 @@ final class ANEFuseEngine: @unchecked Sendable {
         let activeCols = activeZoomCell != nil ? effMicro : effCols
         let activeRows = activeZoomCell != nil ? effMicro : effRows
 
-        // Optional fixed 2D ML grid tensor [rows][cols][9]: [has_ax, has_ocr, has_icon, has_fused, max_conf, count, top_idx, rel_cx, rel_cy]
+        // Optional fixed 2D ML grid tensor [rows][cols][11]:
+        //   [has_ax, has_ocr, has_icon, has_fused, max_conf, count,
+        //    top_role_idx, rel_cx, rel_cy, top_label_hash, top_box_area]
+        // v2: top_idx (an unstable per-observe element index) was replaced by
+        // stable semantics — the top element's role class, a deterministic
+        // label hash, and its normalized box area. Old 9-channel episodes
+        // zero-pad the two new channels at load time.
         var gridTensor = includeGridTensor
-            ? Array(repeating: Array(repeating: [Float](repeating: 0, count: 9), count: activeCols), count: activeRows)
+            ? Array(repeating: Array(repeating: [Float](repeating: 0, count: 11), count: activeCols), count: activeRows)
             : []
 
         for i in 0..<fused.count {
@@ -2673,9 +2705,11 @@ final class ANEFuseEngine: @unchecked Sendable {
                 gridTensor[gr][gc][5] += 1.0
                 if fused[i].conf >= gridTensor[gr][gc][4] {
                     gridTensor[gr][gc][4] = fused[i].conf
-                    gridTensor[gr][gc][6] = Float(i + 1)
+                    gridTensor[gr][gc][6] = Float(roleClassIndex(fused[i].role)) / 16.0
                     gridTensor[gr][gc][7] = Float(nmx * CGFloat(activeCols) - CGFloat(gc))
                     gridTensor[gr][gc][8] = Float(nmy * CGFloat(activeRows) - CGFloat(gr))
+                    gridTensor[gr][gc][9] = Float(labelHashNorm(fused[i].label))
+                    gridTensor[gr][gc][10] = Float(min(1.0, fused[i].normRect.width * fused[i].normRect.height))
                 }
             }
         }
@@ -2791,7 +2825,7 @@ final class ANEFuseEngine: @unchecked Sendable {
         }
         if let se = stateEmbOut { resp["state_embedding"] = se }
         if includeGridTensor {
-            resp["grid_tensor_shape"] = [activeRows, activeCols, 9]
+            resp["grid_tensor_shape"] = [activeRows, activeCols, 11]
             resp["grid_tensor"] = gridTensor
         }
         return resp
