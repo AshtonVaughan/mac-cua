@@ -260,6 +260,7 @@ TOOLS = [
                 "no_verify": {"type": "boolean", "default": False},
                 "no_reflect": {"type": "boolean", "default": False},
                 "status_file": {"type": "string", "description": "Optional path for live JSON status while the task runs."},
+                "trace_file": {"type": "string", "description": "Optional path to persist the full result incl. every step's trace."},
             },
         },
     },
@@ -303,16 +304,24 @@ def dispatch(name: str, args: dict):
             sys.path.insert(0, str(agent_dir))
         from loop import run_agent_task  # noqa: E402
 
-        # status_file must stay inside dirs the caller is already trusted to
-        # write — an arbitrary path would let the MCP caller truncate/overwrite
-        # local files via the pilot's status writer.
-        status_path = None
-        if args.get("status_file"):
-            p = Path(str(args["status_file"])).expanduser().resolve()
+        # status_file/trace_file must stay inside dirs the caller is already
+        # trusted to write — an arbitrary path would let the MCP caller
+        # truncate/overwrite local files via the pilot's writers.
+        def checked_path(key: str):
+            raw = args.get(key)
+            if not raw:
+                return None
+            p = Path(str(raw)).expanduser().resolve()
             allowed = (Path.home() / ".mac-cua").resolve(), Path(tempfile.gettempdir()).resolve()
             if not any(p == a or p.is_relative_to(a) for a in allowed):
-                return {"error": "status_file must be under ~/.mac-cua or the system temp dir"}
-            status_path = p
+                raise ValueError(f"{key} must be under ~/.mac-cua or the system temp dir")
+            return p
+
+        try:
+            status_path = checked_path("status_file")
+            trace_path = checked_path("trace_file")
+        except ValueError as e:
+            return {"error": str(e)}
 
         # Two pilots at once would fight over the shared refCache and the
         # physical cursor — each can remap the other's @uN refs mid-flight.
@@ -329,6 +338,7 @@ def dispatch(name: str, args: dict):
                 max_steps=max(1, min(100, int(args.get("max_steps", 25)))),
                 vision=bool(args.get("vision", False)),
                 status_file=status_path,
+                trace_file=trace_path,
                 verify_done=not args.get("no_verify", False),
                 reflect=not args.get("no_reflect", False),
             )

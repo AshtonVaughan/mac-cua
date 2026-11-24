@@ -500,6 +500,7 @@ def run_agent_task(
     base_url: str | None = None,
     api_key: str | None = None,
     status_file: Path | None = None,
+    trace_file: Path | None = None,
     mock_plan: list[dict[str, Any]] | None = None,
     verify_done: bool = True,
     reflect: bool = True,
@@ -838,7 +839,7 @@ def run_agent_task(
                 time.sleep(0.18)
 
     write_status(False)
-    return {
+    result = {
         "ok": stop_reason in ("done", "done_verified"),
         "goal": goal,
         "provider": provider,
@@ -849,6 +850,23 @@ def run_agent_task(
         "steps": len(trace),
         "trace": trace,
     }
+    if trace_file is not None:
+        try:
+            # Full trace persisted for post-mortem debugging and for replaying
+            # successful runs into the MLX trainer. Atomic, never fatal.
+            trace_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_fd, tmp_name = tempfile.mkstemp(
+                dir=str(trace_file.parent), prefix=trace_file.name + ".", suffix=".tmp")
+            try:
+                with os.fdopen(tmp_fd, "w") as f:
+                    f.write(json.dumps(result, indent=2))
+                os.replace(tmp_name, trace_file)
+            except Exception:
+                Path(tmp_name).unlink(missing_ok=True)
+                raise
+        except Exception:
+            pass
+    return result
 
 
 def main() -> int:
@@ -862,6 +880,7 @@ def main() -> int:
     ap.add_argument("--vision", action="store_true", help="Attach live PNG screenshot to LLM requests")
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--status-file", default=None)
+    ap.add_argument("--trace-file", default=None, help="Persist the full result incl. every step's trace to this JSON path")
     ap.add_argument("--no-verify", action="store_true", help="Accept 'done' without independent completion verification")
     ap.add_argument("--no-reflect", action="store_true", help="Disable LLM coach calls when the loop gets stuck")
     args = ap.parse_args()
@@ -881,6 +900,7 @@ def main() -> int:
         vision=args.vision,
         base_url=args.base_url,
         status_file=Path(args.status_file) if args.status_file else None,
+        trace_file=Path(args.trace_file) if args.trace_file else None,
         verify_done=not args.no_verify,
         reflect=not args.no_reflect,
     )
