@@ -120,11 +120,15 @@ def reset_calculator() -> None:
 
 
 def check_clipboard(want: str) -> tuple[bool, str]:
-    got = (MacCUA(auto_start=True).clipboard_get()
-           .replace("\r\n", "\n").replace("\r", "\n").strip().replace(",", ""))
+    # Canonicalize: line endings, thousands separators, per-line trailing
+    # spaces, and a trailing "/" on URLs — the pilot's copy is right whether
+    # or not the address bar included the slash.
+    norm = lambda s: "\n".join(l.rstrip() for l in
+        s.replace("\r\n", "\n").replace("\r", "\n").strip().splitlines()).rstrip("/")
+    got = norm(MacCUA(auto_start=True).clipboard_get()).replace(",", "")
     # Never record clipboard CONTENT — on a failed task it may be the user's
     # unrelated clipboard text, and the report is a file on disk.
-    ok = got == want.strip().replace(",", "")
+    ok = got == norm(want).replace(",", "")
     return ok, f"clipboard {'matches' if ok else 'differs'} (len={len(got)}) want={want!r}"
 
 
