@@ -21,6 +21,7 @@ import re
 import signal
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -719,8 +720,15 @@ def run_agent_task(
     def _stop_requested(*_a: Any) -> None:
         stop_req["requested"] = True
 
-    prev_sigterm = signal.signal(signal.SIGTERM, _stop_requested)
-    prev_sigint = signal.signal(signal.SIGINT, _stop_requested)
+    # signal.signal only works on the main thread — cua_task runs this on a
+    # worker thread, where graceful stop is the kill-switch check instead.
+    prev_sigterm = prev_sigint = None
+    if threading.current_thread() is threading.main_thread():
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _stop_requested)
+            prev_sigint = signal.signal(signal.SIGINT, _stop_requested)
+        except ValueError:
+            prev_sigterm = prev_sigint = None
     with MacCUA(auto_start=True) as mac:
         for step in range(max_steps):
             if stop_req["requested"]:
@@ -1016,8 +1024,10 @@ def run_agent_task(
             if not pending_zoom:
                 time.sleep(0.18)
 
-    signal.signal(signal.SIGTERM, prev_sigterm)
-    signal.signal(signal.SIGINT, prev_sigint)
+    if prev_sigterm is not None:
+        signal.signal(signal.SIGTERM, prev_sigterm)
+    if prev_sigint is not None:
+        signal.signal(signal.SIGINT, prev_sigint)
     write_status(False)
     result = {
         "ok": stop_reason in ("done", "done_verified"),
