@@ -104,7 +104,7 @@ def _exec_expert(mac: MacCUA, act: dict[str, Any]) -> tuple[str, Any]:
             return atype, mac.key(str(act.get("combo") or ""))
         if atype == "type":
             kw: dict[str, Any] = {"press_enter": bool(act.get("press_enter"))}
-            for k in ("ref", "cell", "x", "y", "clear"):
+            for k in ("ref", "cell", "cell_dx", "cell_dy", "x", "y", "clear"):
                 if act.get(k) is not None:
                     kw[k] = act[k]
             return atype, mac.type(str(act.get("text") or ""), **kw)

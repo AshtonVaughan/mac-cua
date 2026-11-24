@@ -484,6 +484,9 @@ class MacCUA:
         text: str,
         *,
         ref: str | None = None,
+        cell: str | None = None,
+        cell_dx: float | None = None,
+        cell_dy: float | None = None,
         x: float | None = None,
         y: float | None = None,
         clear: bool = False,
@@ -504,6 +507,12 @@ class MacCUA:
         }
         if ref is not None:
             p["ref"] = ref
+        if cell is not None:
+            p["cell"] = cell
+        if cell_dx is not None:
+            p["cell_dx"] = cell_dx
+        if cell_dy is not None:
+            p["cell_dy"] = cell_dy
         if x is not None and y is not None:
             p["x"], p["y"] = x, y
         return self.rpc("type", p)

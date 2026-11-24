@@ -579,6 +579,28 @@ def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
             return float(act["x"]), float(act["y"])
         return None
 
+    def cell_point() -> tuple[float, float] | None:
+        cell = str(act.get("cell") or "").strip().upper()
+        if not cell:
+            return None
+        i = 0
+        col = 0
+        while i < len(cell) and cell[i].isalpha():
+            col = col * 26 + (ord(cell[i]) - ord("A") + 1)
+            i += 1
+        if i == 0 or i == len(cell) or not cell[i:].isdigit():
+            return None
+        row = int(cell[i:])
+        grid = obs.get("grid") or {}
+        cols = max(1, int(grid.get("cols") or 24))
+        rows = max(1, int(grid.get("rows") or 14))
+        if col < 1 or col > cols or row < 1 or row > rows:
+            return None
+        dx = float(act.get("cell_dx", 0.5) or 0.5)
+        dy = float(act.get("cell_dy", 0.5) or 0.5)
+        return (bx + ((col - 1) + min(0.9999, max(0.0, dx))) * bw / cols,
+                by + ((row - 1) + min(0.9999, max(0.0, dy))) * bh / rows)
+
     if atype == "batch":
         results = (exec_res.get("results") or []) if isinstance(exec_res, dict) else []
         out: list[dict[str, Any]] = []
@@ -596,7 +618,7 @@ def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
         return []
 
     if atype in ("click", "click_cell", "click_and_verify"):
-        pt = _dataset_point(exec_res) or act_point() or ref_center()
+        pt = _dataset_point(exec_res) or act_point() or ref_center() or cell_point()
         if pt is None:
             return []
         button = str(act.get("button") or "left").lower()
@@ -623,16 +645,28 @@ def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
                  and isinstance(exec_res.get("result"), dict) else exec_res)
         ax_set = isinstance(inner, dict) and inner.get("mode") == "ax_set_value"
         acts: list[dict[str, Any]] = []
+        pt = act_point() or ref_center() or cell_point()
         if ax_set:
             # The daemon replaced the field's whole value via AX — no
             # keystrokes were sent, so recording raw keys would teach an
             # insert where a replace happened. Emit the replayable
             # equivalent: click the field, select-all, then type.
-            pt = act_point() or ref_center() or (bx + bw / 2, by + bh / 2)
+            pt = pt or (bx + bw / 2, by + bh / 2)
             nx, ny = norm(*pt)
             acts = [{"type": "click", "norm_x": nx, "norm_y": ny,
                      "x": int(pt[0]), "y": int(pt[1])},
                     {"type": "key", "key_name": "a", "modifiers": ["cmd"]}]
+        else:
+            # CGEvent typing first clicks a targeted field and optionally
+            # clears it; record that preparation or the keys land in an
+            # unprepared/unfocused field in training.
+            if pt is not None:
+                nx, ny = norm(*pt)
+                acts.append({"type": "click", "norm_x": nx, "norm_y": ny,
+                             "x": int(pt[0]), "y": int(pt[1])})
+            if act.get("clear"):
+                acts += [{"type": "key", "key_name": "a", "modifiers": ["cmd"]},
+                         {"type": "key", "key_name": "backspace"}]
         # ACTION_TYPES has no 'type' — emit one 'key' action per character,
         # exactly the keystrokes a CGEventTap recording produces (replayable).
         acts += [{"type": "key", "char": ch} for ch in text]
