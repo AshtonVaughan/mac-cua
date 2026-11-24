@@ -154,10 +154,13 @@ def task_touched_clipboard(trace: list[dict[str, Any]], goal: str) -> bool:
     clipboard task), and on macOS only cmd+c/x/v copy (ctrl+c is terminal SIGINT).
     If the agent never copied, the verifier doesn't need the contents anyway."""
     combos = ("cmd+c", "cmd+v", "cmd+x")
-    # Clipboard verbs at the START ("Copy", "Paste and Match Style") or END
-    # ("Click to copy") of the label. Substring words in the middle belong to
-    # app/control names ("Shortcuts", "Final Cut Pro", "CopyClip") — excluded.
-    label_re = re.compile(r"^\s*(copy|cut|paste)\b|\b(copy|cut|paste)\s*[.!…:]*\s*$", re.IGNORECASE)
+    # Clipboard verbs at the START ("Copy", "Paste and Match Style") or a
+    # click-to-X button ("Click to copy", "Tap to paste"). Substring words in
+    # the middle belong to app/control names ("Shortcuts", "Final Cut Pro") and
+    # trailing matches like "Save a Copy…" are not clipboard actions.
+    label_re = re.compile(
+        r"^\s*(copy|cut|paste)\b|^(click|tap|press|select|choose)( here)? to (copy|cut|paste)\b",
+        re.IGNORECASE)
     click_ops = ("click", "click_cell", "click_and_verify")
 
     def norm_combo(v: Any) -> str:
