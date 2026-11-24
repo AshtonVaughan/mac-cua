@@ -729,6 +729,16 @@ def run_agent_task(
             prev_sigint = signal.signal(signal.SIGINT, _stop_requested)
         except ValueError:
             prev_sigterm = prev_sigint = None
+
+    def rpc_retry(fn: Any, *a: Any, **kw: Any) -> Any:
+        # A transient socket blip shouldn't kill a 20-minute run: retry the
+        # call once after a beat before treating it as a daemon failure.
+        try:
+            return fn(*a, **kw)
+        except Exception:
+            time.sleep(1.0)
+            return fn(*a, **kw)
+
     with MacCUA(auto_start=True) as mac:
         for step in range(max_steps):
             if stop_req["requested"]:
@@ -740,7 +750,7 @@ def run_agent_task(
                 stop_reason = "timeout"
                 break
             try:
-                ks = mac.status().get("kill_switch") or {}
+                ks = rpc_retry(mac.status).get("kill_switch") or {}
             except Exception as exc:
                 stop_reason = f"daemon_error: {exc}"
                 run_error = str(exc)
@@ -751,7 +761,8 @@ def run_agent_task(
 
             t_obs0 = time.perf_counter()
             try:
-                obs = mac.observe(
+                obs = rpc_retry(
+                    mac.observe,
                     mode="fast" if pending_zoom else mode,
                     cell=pending_zoom,
                     save_screenshot=str(shot_path) if vision else None,
@@ -876,7 +887,7 @@ def run_agent_task(
                 stop_reason = "interrupted"
                 break
             try:
-                ks = mac.status().get("kill_switch") or {}
+                ks = rpc_retry(mac.status).get("kill_switch") or {}
             except Exception as exc:
                 # Daemon gone mid-run — never dispatch blindly, and fall
                 # through to teardown so the episode/trace are still saved.

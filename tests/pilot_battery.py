@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import subprocess
 import tempfile
 import sys
@@ -77,7 +78,8 @@ def reset_calculator() -> None:
 
 
 def check_clipboard(want: str) -> tuple[bool, str]:
-    got = MacCUA(auto_start=True).clipboard_get().strip().replace(",", "")
+    got = (MacCUA(auto_start=True).clipboard_get()
+           .replace("\r\n", "\n").replace("\r", "\n").strip().replace(",", ""))
     # Never record clipboard CONTENT — on a failed task it may be the user's
     # unrelated clipboard text, and the report is a file on disk.
     ok = got == want.strip().replace(",", "")
@@ -122,7 +124,91 @@ TASKS: list[dict] = [
         "setup": lambda: None,
         "check": lambda: check_frontmost("Safari"),
     },
+    # --- broader app coverage: these also generate varied training episodes ---
+    {
+        # Randomized expression: each run is a different arithmetic instance,
+        # so episodes don't just memorize one task — and the check is still
+        # deterministic because we compute the expected value ourselves.
+        "id": "calc_random",
+        "instantiate": lambda: _calc_random(),
+    },
+    {
+        "id": "calc_div",
+        "goal": "Open Calculator and compute 144/12, then copy the result to the clipboard",
+        "setup": reset_calculator,
+        "check": lambda: check_clipboard("12"),
+    },
+    {
+        "id": "calc_chain",
+        "goal": "Open Calculator and compute (2*3+4)*5, then copy the result to the clipboard",
+        "setup": reset_calculator,
+        "check": lambda: check_clipboard("50"),
+    },
+    {
+        "id": "textedit_lines",
+        "goal": ("Open TextEdit, create a new document, type 'alpha', press Return, "
+                 "type 'beta', then select all and copy the text to the clipboard"),
+        "setup": lambda: quit_app("TextEdit"),
+        "check": lambda: check_clipboard("alpha\nbeta"),
+    },
+    {
+        "id": "notes_write",
+        "goal": ("Open Notes, create a new note, type 'battery-note-7', "
+                 "then select all and copy the text to the clipboard"),
+        "setup": lambda: quit_app("Notes"),
+        "check": lambda: check_clipboard("battery-note-7"),
+    },
+    {
+        "id": "cross_app_notes",
+        "goal": ("Open Calculator and compute 33*3. Then open Notes, create a new note, "
+                 "type 'Total: ', paste the computed value after it, then select all and "
+                 "copy the note text to the clipboard"),
+        "setup": lambda: (reset_calculator(), quit_app("Notes")),
+        "check": lambda: check_clipboard("Total: 99"),
+    },
+    {
+        "id": "safari_urlcopy",
+        "goal": ("Open Safari and navigate to https://example.org, then copy the page "
+                 "URL to the clipboard"),
+        "setup": lambda: None,
+        "check": lambda: check_clipboard("https://example.org/"),
+    },
+    {
+        "id": "reminders_open",
+        "goal": "Open Reminders and create a new reminder named 'battery-rem-3'",
+        "setup": lambda: quit_app("Reminders"),
+        "check": lambda: check_frontmost("Reminders"),
+    },
+    {
+        "id": "settings_open",
+        "goal": "Open System Settings",
+        "setup": lambda: None,
+        "check": lambda: check_frontmost("System Settings"),
+    },
+    {
+        "id": "finder_documents",
+        "goal": "Open a Finder window showing the Documents folder",
+        "setup": lambda: None,
+        "check": lambda: check_frontmost("Finder"),
+    },
+    {
+        "id": "music_open",
+        "goal": "Open the Music app",
+        "setup": lambda: None,
+        "check": lambda: check_frontmost("Music"),
+    },
 ]
+
+
+def _calc_random() -> dict:
+    """A fresh arithmetic instance per run — deterministic check, varied data."""
+    a, b, c = (random.randint(2, 19), random.randint(2, 19), random.randint(1, 30))
+    return {
+        "goal": (f"Open Calculator and compute {a}*{b}+{c}, "
+                 "then copy the result to the clipboard"),
+        "setup": reset_calculator,
+        "check": lambda: check_clipboard(str(a * b + c)),
+    }
 
 
 def main() -> int:
@@ -148,15 +234,20 @@ def main() -> int:
 
     results = []
     for t in tasks:
-        print(f"\n=== {t['id']}: {t['goal']}", flush=True)
+        # 'instantiate' builds a fresh goal/check pair per run (randomized
+        # tasks generate varied training episodes instead of memorizing one).
+        spec = dict(t)
+        if callable(spec.get("instantiate")):
+            spec.update(spec.pop("instantiate")())
+        print(f"\n=== {t['id']}: {spec['goal']}", flush=True)
         try:
-            t["setup"]()
+            spec["setup"]()
         except Exception as e:
             print(f"  setup failed: {e}")
         time.sleep(1.0)
         t0 = time.time()
         r = run_agent_task(
-            t["goal"], provider=args.provider, model=args.model,
+            spec["goal"], provider=args.provider, model=args.model,
             max_steps=args.max_steps, vision=args.vision,
             record_dir=(Path(args.record_dir) / f"{t['id']}-{int(t0)}"
                         if args.record_dir else None),
