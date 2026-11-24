@@ -1091,8 +1091,14 @@ def run_agent_task(
                                 # the model picked from the step observation
                                 # now resolves to a DIFFERENT element. Pin it
                                 # to the coordinates of the element the model
-                                # actually meant before dispatching.
-                                if sub.get("ref"):
+                                # actually meant before dispatching — except
+                                # for "type", where the ref must reach the
+                                # daemon so it can AX-set the value (replace);
+                                # a coordinate pin would fall back to
+                                # click-and-type and insert into the existing
+                                # text. Stable refs cannot remap to a
+                                # different element, only go stale (410).
+                                if sub.get("ref") and sub_t != "type":
                                     want = str(sub["ref"]).lstrip("@")
                                     box = next(
                                         (e.get("box") for e in (obs.get("elements") or [])
