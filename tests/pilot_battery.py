@@ -41,7 +41,10 @@ def reset_calculator() -> None:
 
 def check_clipboard(want: str) -> tuple[bool, str]:
     got = MacCUA(auto_start=True).clipboard_get().strip().replace(",", "")
-    return got == want.strip().replace(",", ""), f"clipboard={got!r} want={want!r}"
+    # Never record clipboard CONTENT — on a failed task it may be the user's
+    # unrelated clipboard text, and the report is a file on disk.
+    ok = got == want.strip().replace(",", "")
+    return ok, f"clipboard {'matches' if ok else 'differs'} (len={len(got)}) want={want!r}"
 
 
 def check_frontmost(want: str) -> tuple[bool, str]:
@@ -135,7 +138,11 @@ def main() -> int:
         "completion_rate": round(passed_n / max(1, len(results)), 3),
         "tasks": results,
     }
-    Path(args.out).write_text(json.dumps(report, indent=2))
+    # O_NOFOLLOW + 0600: a planted symlink at the default /tmp path can't
+    # redirect the write over another file, and other users can't read it.
+    fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(report, indent=2))
     print(f"\n=== BATTERY: {passed_n}/{len(results)} ({report['completion_rate']:.0%}) -> {args.out}")
     return 0 if passed_n == len(results) else 1
 
