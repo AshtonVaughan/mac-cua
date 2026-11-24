@@ -1152,13 +1152,23 @@ def run_agent_task(
                                 # click-and-type and insert into the existing
                                 # text. Stable refs cannot remap to a
                                 # different element, only go stale (410).
-                                if sub.get("ref") and sub_t != "type":
+                                if sub.get("ref"):
                                     want = str(sub["ref"]).lstrip("@")
                                     box = next(
                                         (e.get("box") for e in (obs.get("elements") or [])
                                          if str(e.get("ref") or "").lstrip("@") == want),
                                         None)
-                                    if isinstance(box, dict):
+                                    if sub_t == "type":
+                                        # Keep the ref so the daemon can
+                                        # AX-set (replace) — but a ref keys
+                                        # on axPath, and a layout change can
+                                        # rebind it to a DIFFERENT control.
+                                        # expect_box lets the daemon detect
+                                        # that drift and refuse instead of
+                                        # overwriting the wrong field.
+                                        if isinstance(box, dict):
+                                            sub_dispatch["expect_box"] = box
+                                    elif isinstance(box, dict):
                                         sub_dispatch = {k: v for k, v in sub.items() if k != "ref"}
                                         sub_dispatch["x"] = float(box.get("cx", float(box.get("x", 0)) + float(box.get("w", 0)) / 2))
                                         sub_dispatch["y"] = float(box.get("cy", float(box.get("y", 0)) + float(box.get("h", 0)) / 2))

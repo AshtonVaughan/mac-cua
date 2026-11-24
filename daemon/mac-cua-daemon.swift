@@ -3344,6 +3344,23 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         let pressEnter = (params["press_enter"] as? Bool) ?? false
         if params["ref"] != nil || params["cell"] != nil || params["x"] != nil {
             let (pt, ent) = try resolvePoint(params, engine: engine)
+            // Drift guard: a kept ref keys on axPath, so a layout change can
+            // rebind it to a different control. If the caller passed the
+            // observed box, refuse when the resolved element doesn't overlap
+            // it — AX-set on the wrong field silently destroys data.
+            if let e = ent, let eb = params["expect_box"] as? [String: Any],
+               let ex = (eb["x"] as? NSNumber)?.doubleValue,
+               let ey = (eb["y"] as? NSNumber)?.doubleValue,
+               let ew = (eb["w"] as? NSNumber)?.doubleValue,
+               let eh = (eb["h"] as? NSNumber)?.doubleValue {
+                let expectRect = CGRect(x: ex, y: ey, width: ew, height: eh)
+                let inter = e.screenRect.intersection(expectRect)
+                let interArea = inter.isNull ? CGFloat(0) : inter.width * inter.height
+                let union = e.screenRect.width * e.screenRect.height + expectRect.width * expectRect.height - interArea
+                if union <= 0 || interArea / union < 0.2 {
+                    throw NSError(domain: "MacCUA", code: 409, userInfo: [NSLocalizedDescriptionKey: "Ref '\(e.ref)' resolved to a different element than the observed box — re-observe for a fresh ref"])
+                }
+            }
             if useAx, let e = ent, !pressEnter, let pid = e.pid, let path = e.axPath,
                let axEl = walkAXPath(pid: pid, pathStr: path) {
                 _ = AXUIElementSetAttributeValue(axEl, kAXFocusedAttribute as CFString, kCFBooleanTrue)
