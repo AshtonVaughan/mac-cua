@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Pilot battery — measurable multi-step task completion for the agent loop.
+
+Runs a fixed battery of REAL end-to-end tasks through run_agent_task with a
+live provider, then reports per-task outcome and an aggregate completion rate.
+Each task has a deterministic check (clipboard contents or frontmost app) so
+'ok' is corroborated, not just claimed by the model.
+
+Usage:
+    python3 tests/pilot_battery.py [--provider deepseek] [--max-steps 25] [--vision]
+    MAC_CUA_BATTERY_TASKS=calc_mulcopy,safari_example python3 tests/pilot_battery.py  # subset
+
+Requires: running mac-cua daemon (auto-starts), a provider key
+(DEEPSEEK_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY / ANTHROPIC_API_KEY),
+and a quiescent desktop (no other app stealing focus).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sdk" / "python"))
+
+from mac_cua import MacCUA  # noqa: E402
+from loop import run_agent_task  # noqa: E402
+
+CALC_STATE = Path.home() / "Library/Saved Application State/com.apple.calculator.savedState"
+
+
+def reset_calculator() -> None:
+    subprocess.run(["osascript", "-e", 'tell application "Calculator" to quit'],
+                   capture_output=True, timeout=10)
+    subprocess.run(["rm", "-rf", str(CALC_STATE)], capture_output=True)
+
+
+def check_clipboard(want: str) -> tuple[bool, str]:
+    got = MacCUA(auto_start=True).clipboard_get().strip().replace(",", "")
+    return got == want.strip().replace(",", ""), f"clipboard={got!r} want={want!r}"
+
+
+def check_frontmost(want: str) -> tuple[bool, str]:
+    got = str(MacCUA(auto_start=True).status().get("frontmost_app") or "")
+    return want.lower() in got.lower(), f"frontmost={got!r} want={want!r}"
+
+
+def check_textedit_doc(fragment: str) -> tuple[bool, str]:
+    ok, msg = check_clipboard(fragment)
+    return ok, msg
+
+
+TASKS: list[dict] = [
+    {
+        "id": "calc_mulcopy",
+        "goal": "Open Calculator and compute (84+16)*7, then copy the result to the clipboard",
+        "setup": reset_calculator,
+        "check": lambda: check_clipboard("700"),
+    },
+    {
+        "id": "calc_simple",
+        "goal": "Open Calculator and compute 12*8, then copy the result to the clipboard",
+        "setup": reset_calculator,
+        "check": lambda: check_clipboard("96"),
+    },
+    {
+        "id": "textedit_write",
+        "goal": "Open TextEdit, create a new document, type 'battery-check-42', then copy that exact text to the clipboard",
+        "setup": lambda: subprocess.run(["osascript", "-e", 'tell application "TextEdit" to quit'],
+                                        capture_output=True, timeout=10),
+        "check": lambda: check_clipboard("battery-check-42"),
+    },
+    {
+        "id": "safari_example",
+        "goal": "Open Safari and navigate to https://example.com",
+        "setup": lambda: None,
+        "check": lambda: check_frontmost("Safari"),
+    },
+]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--provider", default="auto")
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--max-steps", type=int, default=25)
+    ap.add_argument("--vision", action="store_true")
+    ap.add_argument("--no-verify", action="store_true")
+    ap.add_argument("--out", default="/tmp/pilot_battery_result.json")
+    args = ap.parse_args()
+
+    only = set((os.environ.get("MAC_CUA_BATTERY_TASKS") or "").split(",")) - {""}
+    tasks = [t for t in TASKS if not only or t["id"] in only]
+
+    results = []
+    for t in tasks:
+        print(f"\n=== {t['id']}: {t['goal']}", flush=True)
+        try:
+            t["setup"]()
+        except Exception as e:
+            print(f"  setup failed: {e}")
+        time.sleep(1.0)
+        t0 = time.time()
+        r = run_agent_task(
+            t["goal"], provider=args.provider, model=args.model,
+            max_steps=args.max_steps, vision=args.vision,
+            verify_done=not args.no_verify,
+        )
+        elapsed = time.time() - t0
+        check_ok, check_msg = t["check"]()
+        passed = bool(r.get("ok")) and check_ok
+        results.append({
+            "id": t["id"],
+            "passed": passed,
+            "agent_ok": r.get("ok"),
+            "stop_reason": r.get("stop_reason"),
+            "steps": r.get("steps"),
+            "check": check_msg,
+            "summary": (r.get("summary") or "")[:200],
+            "elapsed_s": round(elapsed, 1),
+        })
+        print(f"  -> {'PASS' if passed else 'FAIL'} ok={r.get('ok')} "
+              f"reason={r.get('stop_reason')} steps={r.get('steps')} {check_msg} ({elapsed:.0f}s)", flush=True)
+
+    passed_n = sum(1 for r in results if r["passed"])
+    report = {
+        "provider": args.provider,
+        "model": args.model,
+        "passed": passed_n,
+        "total": len(results),
+        "completion_rate": round(passed_n / max(1, len(results)), 3),
+        "tasks": results,
+    }
+    Path(args.out).write_text(json.dumps(report, indent=2))
+    print(f"\n=== BATTERY: {passed_n}/{len(results)} ({report['completion_rate']:.0%}) -> {args.out}")
+    return 0 if passed_n == len(results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

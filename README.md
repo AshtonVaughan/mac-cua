@@ -135,5 +135,6 @@ mac-cua run-policy --model my_policy --max-steps 20 --live    # Live closed-loop
 .venv/bin/python tests/test_all.py         # Core daemon, Python/Node SDKs, 19-tool MCP, live Calculator
 .venv/bin/python tests/gauntlet_test.py    # 7-stage adversarial gauntlet (zero-AX canvas, endurance, MLX, WS, live cloud agent)
 .venv/bin/python tests/benchmark_suite.py  # Statistical latency, accuracy & memory benchmark
+.venv/bin/python tests/pilot_battery.py    # Pilot reliability battery: real multi-step tasks, verified completion rate
 ```
 Gauntlet stage 4 runs the live agent loop; export `DEEPSEEK_API_KEY` (or `GEMINI_API_KEY`/`ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) first — it degrades gracefully without a key.
