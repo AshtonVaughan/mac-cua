@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +142,9 @@ class VoiceAssistant:
                 thresh = max(floor * 3.5, 0.006)
 
                 frames: list[np.ndarray] = []
+                # Pre-roll: the blocks examined while arming are already speech
+                # — keep them so Whisper hears the start of the utterance.
+                preroll: deque[np.ndarray] = deque(maxlen=4)
                 armed_streak = 0
                 silent_streak = 0
                 speech = False
@@ -153,13 +157,16 @@ class VoiceAssistant:
                     if not speech:
                         if rms <= thresh:
                             armed_streak = 0
+                            preroll.append(block.copy())
                             if time.time() > deadline:
                                 return None
                             continue
                         armed_streak += 1
                         if armed_streak < 3:
+                            preroll.append(block.copy())
                             continue
                         speech = True
+                        frames.extend(preroll)
                     frames.append(block.copy())
                     if rms < thresh * 0.8:
                         silent_streak += 1
