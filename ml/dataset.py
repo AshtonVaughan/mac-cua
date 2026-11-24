@@ -134,7 +134,10 @@ def discover_episodes(
             meta_file = entry / "meta.json"
             if meta_file.is_file():
                 try:
-                    if json.loads(meta_file.read_text()).get("ok") is False:
+                    meta = json.loads(meta_file.read_text())
+                    # DAgger episodes stay: their low-conf expert corrections
+                    # are valid labels even when the run didn't finish.
+                    if meta.get("ok") is False and meta.get("source") != "dagger":
                         continue
                 except Exception:
                     pass
