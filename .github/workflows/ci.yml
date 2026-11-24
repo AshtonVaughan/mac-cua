@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-lint:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python syntax check
+        run: |
+          python3 -m py_compile sdk/python/mac_cua.py adapters/mcp-server.py \
+            agent/loop.py ml/train.py ml/dataset.py ml/runner.py \
+            tests/test_all.py tests/gauntlet_test.py tests/pilot_battery.py \
+            tests/benchmark_suite.py scripts/demo.py
+
+      - name: Shell syntax check
+        run: bash -n scripts/*.sh bin/mac-cua 2>/dev/null || bash -n scripts/*.sh
+
+      - name: Build daemon (Swift 6)
+        run: bash scripts/build.sh
