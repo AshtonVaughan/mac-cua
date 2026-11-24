@@ -281,6 +281,12 @@ class MacCUA:
             p["app"] = app
         return self.rpc("wait_for_change", p)
 
+    def cancel(self) -> dict[str, Any]:
+        """Cooperatively abort in-flight long ops (waits, batches, types,
+        drags). Ops started after this call are unaffected — unlike the kill
+        switch, this does not latch."""
+        return self.rpc("cancel", {})
+
     # --- Mouse Actuation ---
 
     def move(

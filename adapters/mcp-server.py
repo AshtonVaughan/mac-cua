@@ -229,6 +229,11 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "cua_cancel",
+        "description": "Cooperatively abort in-flight long ops (waits, batches, types, drags). Ops started after this call are unaffected — unlike the kill switch it does not latch.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "cua_task_status",
         "description": "Poll an async cua_task job: returns running/finished/error plus the full pilot result when done.",
         "inputSchema": {
@@ -367,6 +372,7 @@ TOOL_TO_RPC = {
     "cua_batch": "batch",
     "cua_screenshot": "screenshot",
     "cua_clear_cache": "clear_cache",
+    "cua_cancel": "cancel",
 }
 
 

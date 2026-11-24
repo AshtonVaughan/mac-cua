@@ -1474,6 +1474,24 @@ final class ANEFuseEngine: @unchecked Sendable {
     // falsely expire every background app's AX refs.
     var refCacheAxFrameByPid: [Int32: Int] = [:]
 
+    // Cooperative cancellation: a `cancel` RPC bumps the epoch; long ops
+    // capture it at start and abort mid-loop when it moves. Ops started
+    // after the cancel are unaffected (unlike the kill switch, which stays
+    // tripped until explicitly reset).
+    private let cancelLock = NSLock()
+    private var _cancelEpoch = 0
+    func currentCancelEpoch() -> Int {
+        cancelLock.lock(); defer { cancelLock.unlock() }
+        return _cancelEpoch
+    }
+    func cancelAllOps() {
+        cancelLock.lock(); _cancelEpoch += 1; cancelLock.unlock()
+    }
+    func cancelledSince(_ epoch: Int) -> Bool {
+        cancelLock.lock(); defer { cancelLock.unlock() }
+        return _cancelEpoch != epoch
+    }
+
     /// Would this ref still resolve right now — known AND fresh under its
     /// coverage watermark? wait_for uses this instead of element membership
     /// because an observe only covers the frontmost app's AX tree: a
@@ -3383,6 +3401,7 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         CGEvent(mouseEventSource: nil, mouseType: downT, mouseCursorPosition: p1, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
         usleep(25_000)
         let sleepUs = UInt32((durMs * 1000) / steps)
+        let dragEpoch = engine.currentCancelEpoch()
         var lastCur = p1
         for i in 1...steps {
             if i % 5 == 0, engine.killSwitch.isTripped().0 {
@@ -3390,6 +3409,10 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
                 // would register a completed drop at the destination.
                 CGEvent(mouseEventSource: nil, mouseType: upT, mouseCursorPosition: lastCur, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
                 return ["ok": false, "error": "kill switch tripped during drag", "kill_switch": true, "partial": true]
+            }
+            if i % 5 == 0, engine.cancelledSince(dragEpoch) {
+                CGEvent(mouseEventSource: nil, mouseType: upT, mouseCursorPosition: lastCur, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
+                return ["ok": false, "cancelled": true, "partial": true]
             }
             let t = CGFloat(i) / CGFloat(steps)
             let cur = CGPoint(x: p1.x + (p2.x - p1.x) * t, y: p1.y + (p2.y - p1.y) * t)
@@ -3465,12 +3488,16 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         let delayMs = max(0, min(80, (params["delay_ms"] as? Int) ?? 6))
         let jitterMs = max(0, min(40, (params["jitter_ms"] as? Int) ?? 0))
         var charsSent = 0
+        let typeEpoch = engine.currentCancelEpoch()
         for ch in text {
             charsSent += 1
             // Long types stay interruptible: a human grabbing the kill
             // switch mid-string aborts instead of typing over them.
             if charsSent % 10 == 0, engine.killSwitch.isTripped().0 {
                 return ["ok": false, "error": "kill switch tripped during type", "kill_switch": true, "chars_sent": charsSent - 1]
+            }
+            if charsSent % 10 == 0, engine.cancelledSince(typeEpoch) {
+                return ["ok": false, "cancelled": true, "chars_sent": charsSent - 1]
             }
             let lower = String(ch).lowercased()
             var vkey: CGKeyCode = 0
@@ -3575,7 +3602,11 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             baseline = try engine.embedSigLIP(cap.image)
             engine.lastStateEmb = baseline
         }
+        let waitEpoch = engine.currentCancelEpoch()
         while nowMs() - t0 < timeoutMs {
+            if engine.cancelledSince(waitEpoch) {
+                return ["ok": false, "cancelled": true, "elapsed_ms": round(nowMs() - t0)]
+            }
             usleep(UInt32(pollMs * 1000))
             let cap = try captureScreenSCK(appQuery: params["app"] as? String, maxPixelWidth: 1280)
             let emb = try engine.embedSigLIP(cap.image)
@@ -3609,7 +3640,11 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         // caller's grid context when the wait returns.
         let savedGridBounds = engine.lastGridOriginBounds
         defer { engine.lastGridOriginBounds = savedGridBounds }
+        let waitEpoch = engine.currentCancelEpoch()
         while true {
+            if engine.cancelledSince(waitEpoch) {
+                return ["ok": false, "cancelled": true, "elapsed_ms": round(nowMs() - t0)]
+            }
             let (tripped, reason) = engine.killSwitch.isTripped()
             if tripped {
                 return ["ok": false, "met": false, "error": "kill switch tripped during wait_for: \(reason)", "kill_switch": true]
@@ -3664,8 +3699,13 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         let stopOnErr = (params["stop_on_error"] as? Bool) ?? true
         engine.killSwitch.setBatchRunning(true)
         defer { engine.killSwitch.setBatchRunning(false) }
+        let batchEpoch = engine.currentCancelEpoch()
         var results: [[String: Any]] = []
         for (idx, step) in actions.enumerated() {
+            if engine.cancelledSince(batchEpoch) {
+                results.append(["step": idx, "op": "cancel", "ok": false, "error": "Cancelled by cancel RPC"])
+                return ["ok": false, "aborted_at": idx, "cancelled": true, "results": results]
+            }
             let (tripped, reason) = engine.killSwitch.isTripped()
             if tripped {
                 results.append(["step": idx, "op": "kill_switch", "ok": false, "error": "Aborted by kill switch: \(reason)"])
@@ -3804,7 +3844,16 @@ func runSocketServer(socketPath: String, engine: ANEFuseEngine) throws {
                                 unlink(socketPath)
                                 exit(0)
                             }
-                            if method == "ping" {
+                            if method == "cancel" {
+                                // Cooperative abort for in-flight long ops
+                                // (waits, batches, types, drags). Handled
+                                // BEFORE the action lock so it can interleave
+                                // while an action on another connection is
+                                // still running. Ops capture the epoch at
+                                // start, so only work begun before now stops.
+                                engine.cancelAllOps()
+                                respObj["result"] = ["cancelled": true, "epoch": engine.currentCancelEpoch()]
+                            } else if method == "ping" {
                                 respObj["result"] = ["pong": true, "pid": Int(ProcessInfo.processInfo.processIdentifier)]
                             } else if method == "trigger_kill_switch" {
                                 let reason = (params["reason"] as? String) ?? "manual API trigger"
