@@ -213,12 +213,37 @@ def run_dagger(*, model_dir: Path, goal: str, task: str | None, provider: str,
                 expert_act = _expert_action(goal, obs, recent, provider, llm_model)
             if expert_act is not None:
                 atype, res = _exec_expert(mac, expert_act)
-                d_acts = agent_loop._to_dataset_actions(expert_act, res, obs, atype)
                 if str(expert_act.get("action") or "").lower() == "done":
                     _record_step(recorded, {"type": "done"}, obs)
                     stop_reason = "expert_done"
                     trace.append({"step": step, "pred": pred, "expert": expert_act, "done": True})
                     break
+                if str(expert_act.get("action") or "").lower() == "batch":
+                    # Batch sub-ops change the screen as they run — labeling
+                    # them all with the pre-batch obs pairs actions with
+                    # screens they never saw. Re-observe between sub-ops so
+                    # each label matches the state it actually ran against.
+                    subs = [s for s in (expert_act.get("actions") or []) if isinstance(s, dict)]
+                    sub_results = ((res or {}).get("results") if isinstance(res, dict) else None) or []
+                    for i, sub in enumerate(subs):
+                        sub_res: Any = {}
+                        for sr in sub_results:
+                            if isinstance(sr, dict) and int(sr.get("step", -1)) == i:
+                                sub_res = sr.get("result") or sr
+                                break
+                        for d in agent_loop._to_dataset_actions(
+                                {"action": sub.get("op") or sub.get("action"), **sub},
+                                sub_res, obs, str(sub.get("op") or sub.get("action") or "")):
+                            _record_step(recorded, d, obs)
+                        if i < len(subs) - 1:
+                            time.sleep(0.12)
+                            obs = mac.observe(mode="fast", grid_cols=runner.cols,
+                                              grid_rows=runner.rows, micro_sub=runner.micro_sub,
+                                              classify_icons=False, include_embeddings=True,
+                                              include_grid_tensor=True)
+                    d_acts = []
+                else:
+                    d_acts = agent_loop._to_dataset_actions(expert_act, res, obs, atype)
                 recent.append(f"expert:{expert_act.get('action')}:{expert_act.get('cell') or expert_act.get('combo') or expert_act.get('text', '')[:12]}")
                 trace.append({"step": step, "pred": pred, "expert": expert_act, "exec": res,
                               "conf": pred["action_conf"]})
