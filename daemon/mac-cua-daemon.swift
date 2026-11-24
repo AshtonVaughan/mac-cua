@@ -1448,7 +1448,15 @@ final class ANEFuseEngine: @unchecked Sendable {
     var cropCache: [UInt64: IconClassResult] = [:]
     var tileCache: [Int: TileCacheEntry] = [:]
     var lastBounds: CGRect = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
-    var lastGridOriginBounds: CGRect = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    // Grid bounds are read by resolvePoint (actuation lane) while a
+    // concurrent observe (perception lane) may rewrite them — lock the
+    // access or a cell click can land on a torn/stale grid.
+    private let gridBoundsLock = NSLock()
+    private var _gridBounds: CGRect = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    var lastGridOriginBounds: CGRect {
+        get { gridBoundsLock.lock(); defer { gridBoundsLock.unlock() }; return _gridBounds }
+        set { gridBoundsLock.lock(); _gridBounds = newValue; gridBoundsLock.unlock() }
+    }
     var gridCols: Int = DEFAULT_GRID_COLS
     var gridRows: Int = DEFAULT_GRID_ROWS
     var microSub: Int = DEFAULT_MICRO_SUB
@@ -2338,7 +2346,15 @@ final class ANEFuseEngine: @unchecked Sendable {
         return step
     }
 
+    // observe() mutates shared scene state (refCache, tileCache,
+    // lastStateEmb, frameSeq). Internal callers (batch sub-ops, wait_for
+    // polls, recorder) bypass the socket lane locks, so observe serializes
+    // itself — two observes can never interleave state writes.
+    let observeLock = NSLock()
+
     func observe(_ params: [String: Any]) throws -> [String: Any] {
+        observeLock.lock()
+        defer { observeLock.unlock() }
         let tAll0 = nowMs()
         let mode = (params["mode"] as? String ?? "fast").lowercased()
         let appQuery = params["app"] as? String
@@ -3793,7 +3809,17 @@ func runSocketServer(socketPath: String, engine: ANEFuseEngine) throws {
     let logLine = "{\"event\":\"ready\",\"pid\":\(ProcessInfo.processInfo.processIdentifier),\"socket\":\"\(socketPath)\"}\n"
     FileHandle.standardOutput.write(Data(logLine.utf8))
 
+    // Two dispatch lanes: perception ops serialize among themselves but run
+    // in parallel with actuation, so observes/status no longer queue behind a
+    // 2s click_and_verify. Anything not listed is on the actuation lane
+    // (conservative default — mutates screen or agent state).
     let lock = NSLock()
+    let perceptLock = NSLock()
+    let perceptionMethods: Set<String> = [
+        "observe", "screenshot", "status", "apps",
+        "wait_for", "wait_for_change",
+        "record_status", "record_list", "list_custom_icons",
+    ]
     var shouldRun = true
 
     while shouldRun {
@@ -3863,15 +3889,16 @@ func runSocketServer(socketPath: String, engine: ANEFuseEngine) throws {
                                 engine.killSwitch.reset()
                                 respObj["result"] = engine.killSwitch.status
                             } else {
-                                lock.lock()
+                                let lane = perceptionMethods.contains(method) ? perceptLock : lock
+                                lane.lock()
                                 let result: [String: Any]
                                 do {
                                     result = try handleAction(method, params, engine: engine)
                                 } catch {
-                                    lock.unlock()
+                                    lane.unlock()
                                     throw error
                                 }
-                                lock.unlock()
+                                lane.unlock()
                                 respObj["result"] = result
                             }
                         } catch {
