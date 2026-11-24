@@ -34,6 +34,11 @@ from loop import call_llm, discover_providers, run_agent_task  # noqa: E402
 SAMPLE_RATE = 16000
 DEFAULT_WHISPER = "mlx-community/whisper-large-v3-turbo"
 
+
+class MicUnavailable(Exception):
+    """The microphone could not be opened — a fatal condition, not silence."""
+
+
 ROUTER_PROMPT = """You are the front-door router for a voice assistant that can both chat and operate this Mac.
 Given the user's spoken utterance and the recent conversation, reply with STRICTLY ONE valid JSON object:
 
@@ -120,8 +125,8 @@ class VoiceAssistant:
                     block, _ = stream.read(960)
                     frames.append(block.copy())
         except Exception as e:
-            print(f"[voice] mic error: {e} — grant Microphone permission to this terminal", file=sys.stderr)
-            return None
+            raise MicUnavailable(
+                f"mic error: {e} — grant Microphone permission to this terminal") from e
         if not frames:
             return None
         return np.concatenate(frames).reshape(-1)
@@ -175,8 +180,8 @@ class VoiceAssistant:
                     else:
                         silent_streak = 0
         except Exception as e:
-            print(f"[voice] mic error: {e} — grant Microphone permission to this terminal", file=sys.stderr)
-            return None
+            raise MicUnavailable(
+                f"mic error: {e} — grant Microphone permission to this terminal") from e
         if not speech or not frames:
             return None
         return np.concatenate(frames).reshape(-1)
@@ -270,6 +275,10 @@ class VoiceAssistant:
         while True:
             try:
                 audio = self._record_push_to_talk() if ptt else self._record_auto()
+            except MicUnavailable as e:
+                print(f"[voice] {e}", file=sys.stderr)
+                self.say("I can't reach the microphone — stopping.")
+                return 2
             except KeyboardInterrupt:
                 break
             if audio is None or audio.size == 0:
