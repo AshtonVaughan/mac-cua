@@ -3120,6 +3120,25 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             }
         }
 
+        // The kill switch is only checked at RPC entry — re-check before issuing
+        // the retry click so a mid-flight trip aborts the second click too.
+        let (trippedNow, tripReason) = engine.killSwitch.isTripped()
+        if trippedNow {
+            return [
+                "ok": false,
+                "kill_switch": true,
+                "error": "Aborted by kill switch: \(tripReason)",
+                "verified": verified1,
+                "attempts": 1,
+                "delta": round(delta1 * 10000) / 10000,
+                "ax_changed": ax1,
+                "escalated_micro_zoom": false,
+                "x": Int(round(pt.x)),
+                "y": Int(round(pt.y)),
+                "elapsed_ms": round((nowMs() - t0) * 10) / 10,
+                "click": attempt1,
+            ]
+        }
         let attempt2 = performRawClick(pt: refinedPt, ent: nil, params: params, engine: engine, forceCGEvent: true)
         // Poll around the ORIGINAL pt: the verify patch is 440x360pt and refinedPt is
         // always within 55pt, so it still covers the click — while comparing against
