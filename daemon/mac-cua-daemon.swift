@@ -2561,7 +2561,11 @@ final class ANEFuseEngine: @unchecked Sendable {
         // Assign stable refs (@u1..@uN — persistent per element, never reused),
         // symbolic grid cell + continuous sub-cell (dx, dy), refresh refCache.
         frameSeq += 1
-        if (appQuery ?? "").isEmpty && windowId == nil {
+        // Only a full-coverage observe may expire unseen refs: an app/window-
+        // scoped, cell-zoomed, or single-pass (ax_only/ocr_only) scan doesn't
+        // prove an element outside its coverage actually vanished.
+        if (appQuery ?? "").isEmpty && windowId == nil && (zoomCell ?? "").isEmpty
+            && mode != "ax_only" && mode != "ocr_only" {
             refCacheFullFrame = frameSeq
         }
         var elemDicts: [[String: Any]] = []
