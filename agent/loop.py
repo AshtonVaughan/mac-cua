@@ -580,30 +580,62 @@ def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
         return None
 
     def cell_point() -> tuple[float, float] | None:
+        # Mirror daemon parseGridCellRect: "A1" or micro "M7.13" selects a
+        # rect, then cell_dx/cell_dy offset inside it (default 0.5). Bad or
+        # non-numeric offsets fall back like the daemon's NSNumber cast — they
+        # must never raise and abort episode recording.
         cell = str(act.get("cell") or "").strip().upper()
         if not cell:
             return None
+        parts = cell.split(".")
+        if len(parts) not in (1, 2):
+            return None
+        main = parts[0]
         i = 0
         col = 0
-        while i < len(cell) and cell[i].isalpha():
-            col = col * 26 + (ord(cell[i]) - ord("A") + 1)
+        while i < len(main) and main[i].isalpha():
+            col = col * 26 + (ord(main[i]) - ord("A") + 1)
             i += 1
-        if i == 0 or i == len(cell) or not cell[i:].isdigit():
+        if i == 0 or i == len(main) or not main[i:].isdigit():
             return None
-        row = int(cell[i:])
+        row = int(main[i:])
         grid = obs.get("grid") or {}
         cols = max(1, int(grid.get("cols") or 24))
         rows = max(1, int(grid.get("rows") or 14))
+        micro = max(1, int(grid.get("micro_sub") or 5))
         if col < 1 or col > cols or row < 1 or row > rows:
             return None
-        try:
-            dx = float(act.get("cell_dx", 0.5) or 0.5)
-            dy = float(act.get("cell_dy", 0.5) or 0.5)
-        except (TypeError, ValueError):
-            # Planner strings like "25%" must not abort episode recording.
-            dx = dy = 0.5
-        return (bx + ((col - 1) + min(0.9999, max(0.0, dx))) * bw / cols,
-                by + ((row - 1) + min(0.9999, max(0.0, dy))) * bh / rows)
+        rx = bx + (col - 1) * bw / cols
+        ry = by + (row - 1) * bh / rows
+        rw, rh = bw / cols, bh / rows
+        if len(parts) == 2:
+            try:
+                sub = int(parts[1])
+            except ValueError:
+                return None
+            if sub < 1 or sub > micro * micro:
+                return None
+            s_col, s_row = (sub - 1) % micro, (sub - 1) // micro
+            rx += s_col * rw / micro
+            ry += s_row * rh / micro
+            rw /= micro
+            rh /= micro
+
+        def off(v: Any) -> float:
+            if v is None:
+                return 0.5
+            try:
+                if isinstance(v, str):
+                    s = v.strip()
+                    f = float(s[:-1]) / 100.0 if s.endswith("%") else float(s)
+                else:
+                    f = float(v)
+            except (TypeError, ValueError):
+                return 0.5
+            return min(1.0, max(0.0, f))
+
+        dx, dy = off(act.get("cell_dx")), off(act.get("cell_dy"))
+        return rx + dx * rw, ry + dy * rh
 
     if atype == "batch":
         results = (exec_res.get("results") or []) if isinstance(exec_res, dict) else []
@@ -649,7 +681,9 @@ def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
                  and isinstance(exec_res.get("result"), dict) else exec_res)
         ax_set = isinstance(inner, dict) and inner.get("mode") == "ax_set_value"
         acts: list[dict[str, Any]] = []
-        pt = act_point() or ref_center() or cell_point()
+        # resolvePoint priority is ref > cell > x/y; use the same order here
+        # so the recorded focus click lands where the daemon actually clicked.
+        pt = ref_center() or cell_point() or act_point()
         if ax_set:
             # The daemon replaced the field's whole value via AX — no
             # keystrokes were sent, so recording raw keys would teach an
@@ -1179,7 +1213,7 @@ def run_agent_task(
                         exec_res = mac.click(**ck)
                 elif atype == "type":
                     tk: dict[str, Any] = {"text": str(act.get("text") or ""), "verify": True}
-                    for k in ("ref", "cell", "x", "y", "clear", "press_enter"):
+                    for k in ("ref", "cell", "cell_dx", "cell_dy", "x", "y", "clear", "press_enter"):
                         if k in act and act[k] is not None:
                             tk[k] = act[k]
                     exec_res = mac.rpc("type", tk)
