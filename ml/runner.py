@@ -110,11 +110,15 @@ class MacCUAPolicyRunner:
         prev_action: dict[str, Any] | None = None
         with MacCUA(auto_start=True) as mac:
             if app:
-                fr = mac.focus(app, launch=True)
+                try:
+                    fr = mac.focus(app, launch=True)
+                except Exception as exc:
+                    fr = {"focused": False, "error": str(exc)}
                 if not fr.get("focused"):
+                    write_status(False, "focus_failed")
                     return {"ok": False, "model": self.model_dir.name, "dry_run": dry_run,
-                            "error": f"could not focus app {app!r}", "trace": trace,
-                            "stop_reason": "focus_failed"}
+                            "error": f"could not focus app {app!r}: {fr.get('error', '')}",
+                            "trace": trace, "stop_reason": "focus_failed"}
                 time.sleep(0.5)
             for step in range(max_steps):
                 t_loop = time.perf_counter()
@@ -151,16 +155,16 @@ class MacCUAPolicyRunner:
                         break
                     try:
                         t = pred["type"]
-                        # click_and_verify for point actions: the daemon checks a
-                        # real screen delta and micro-zoom retries a missed click,
-                        # so the local pilot gets the same self-correction the
-                        # LLM pilot relies on.
+                        # Plain click, not click_and_verify: the runner already
+                        # re-observes every step, so a miss self-corrects next
+                        # iteration — while verify's micro-zoom retry could
+                        # click a DIFFERENT control than the policy chose.
                         if t == "click":
-                            exec_res = mac.click_and_verify(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], use_ax=True)
+                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], use_ax=True)
                         elif t == "right_click":
-                            exec_res = mac.click_and_verify(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], button="right", use_ax=True)
+                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], button="right", use_ax=True)
                         elif t == "double_click":
-                            exec_res = mac.click_and_verify(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], clicks=2, use_ax=True)
+                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], clicks=2, use_ax=True)
                         elif t == "scroll":
                             exec_res = mac.scroll(dy=pred["scroll_dy"])
                         elif t == "key":
