@@ -1469,6 +1469,10 @@ final class ANEFuseEngine: @unchecked Sendable {
     // observe resolves to 410 instead of clicking a ghost.
     var refSeenFrame: [String: Int] = [:]
     var refCacheFullFrame: Int = 0
+    // AX coverage is per-app (runAX queries the frontmost/queried app only), so
+    // AX staleness needs a per-pid watermark — otherwise switching focus would
+    // falsely expire every background app's AX refs.
+    var refCacheAxFrameByPid: [Int32: Int] = [:]
     // Snapshot of the last full observe's ref->rect map for frame diffs.
     var prevElemRects: [String: CGRect] = [:]
     var frameSeq: Int = 0
@@ -1497,6 +1501,7 @@ final class ANEFuseEngine: @unchecked Sendable {
             refIdByKey.removeAll(keepingCapacity: true)
             refCache.removeAll(keepingCapacity: true)
             refSeenFrame.removeAll(keepingCapacity: true)
+            refCacheAxFrameByPid.removeAll(keepingCapacity: true)
         }
         refSeq += 1
         refIdByKey[key] = refSeq
@@ -1647,7 +1652,10 @@ final class ANEFuseEngine: @unchecked Sendable {
             let clean = rawRef.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "^@", with: "", options: .regularExpression)
             refLock.lock()
             let entOpt = refCache[clean]
-            let entStale = (refSeenFrame[clean] ?? 0) < refCacheFullFrame
+            let axWm: Int = (entOpt?.source == "ax" && entOpt?.pid != nil)
+                ? (refCacheAxFrameByPid[entOpt!.pid!] ?? 0)
+                : refCacheFullFrame
+            let entStale = (refSeenFrame[clean] ?? 0) < axWm
             refLock.unlock()
             guard let ent = entOpt else {
                 throw NSError(domain: "MacCUA", code: 404, userInfo: [NSLocalizedDescriptionKey: "Ref '@\(clean)' not found — run observe first"])
@@ -2622,6 +2630,18 @@ final class ANEFuseEngine: @unchecked Sendable {
             }
         }
 
+        // AX coverage is per-app: any unscoped observe with AX refreshes that
+        // app's whole AX tree, so a gone control expires for ITS app only —
+        // ax_only scans never expire OCR/icon refs, and focusing another app
+        // can't falsely expire this app's background refs.
+        if useAX && (appQuery ?? "").isEmpty {
+            refLock.lock()
+            for e in axList {
+                if let p = e.pid { refCacheAxFrameByPid[p] = frameSeq }
+            }
+            refLock.unlock()
+        }
+
         let tTotal = nowMs() - tAll0
         lastFrameMs = tTotal
         let mouseLoc = NSEvent.mouseLocation
@@ -2811,7 +2831,10 @@ func resolvePoint(
         let clean = rawRef.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "^@", with: "", options: .regularExpression)
         engine.refLock.lock()
         let entOpt = engine.refCache[clean]
-        let entStale = (engine.refSeenFrame[clean] ?? 0) < engine.refCacheFullFrame
+        let axWm: Int = (entOpt?.source == "ax" && entOpt?.pid != nil)
+            ? (engine.refCacheAxFrameByPid[entOpt!.pid!] ?? 0)
+            : engine.refCacheFullFrame
+        let entStale = (engine.refSeenFrame[clean] ?? 0) < axWm
         engine.refLock.unlock()
         guard let ent = entOpt else {
             throw NSError(domain: "MacCUA", code: 404, userInfo: [NSLocalizedDescriptionKey: "Ref '@\(clean)' not found — run observe first"])
