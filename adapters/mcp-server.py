@@ -135,6 +135,7 @@ TOOLS = [
                 "x2": {"type": "number"}, "y2": {"type": "number"},
                 "button": {"type": "string", "enum": ["left", "right"], "default": "left"},
                 "steps": {"type": "integer", "default": 16}, "duration_ms": {"type": "integer", "default": 200},
+                "verify": {"type": "boolean", "default": False, "description": "Post-action screen-delta proof the drop landed"},
             },
         },
     },
@@ -147,6 +148,7 @@ TOOLS = [
                 "ref": {"type": "string"}, "cell": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"},
                 "dx": {"type": "integer", "default": 0}, "dy": {"type": "integer", "default": -5},
                 "unit": {"type": "string", "enum": ["line", "pixel"], "default": "line"},
+                "verify": {"type": "boolean", "default": False, "description": "Post-action screen-delta proof the scroll moved content"},
             },
         },
     },
@@ -163,6 +165,7 @@ TOOLS = [
                 "delay_ms": {"type": "integer", "default": 6},
                 "jitter_ms": {"type": "integer", "default": 0},
                 "use_ax": {"type": "boolean", "default": True},
+                "verify": {"type": "boolean", "default": False, "description": "Post-action screen-delta proof the text landed (ax_set_value is verified by AX itself)"},
             },
         },
     },
@@ -175,6 +178,7 @@ TOOLS = [
             "properties": {
                 "combo": {"type": "string"},
                 "state": {"type": "string", "enum": ["press", "down", "up"], "default": "press"},
+                "verify": {"type": "boolean", "default": False, "description": "Post-action screen-delta proof the keypress had a visible effect"},
             },
         },
     },
@@ -515,7 +519,7 @@ def dispatch(name: str, args: dict):
             parts = [p for p in str(args["combo"]).split("+") if p]
             key = parts[-1] if parts else args["combo"]
             return _client().rpc(f"key_{st}", {"key": key, "modifiers": parts[:-1]})
-        return _client().rpc("key", {"combo": args["combo"]})
+        return _client().rpc("key", {k: v for k, v in args.items() if k != "state"})
     if name in TOOL_TO_RPC:
         return _client().rpc(TOOL_TO_RPC[name], args)
     raise RuntimeError(f"Unknown tool: {name}")

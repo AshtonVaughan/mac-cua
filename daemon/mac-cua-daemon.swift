@@ -3097,6 +3097,23 @@ func pollStateDelta(baseline: (emb: [Float], localPatch: [UInt8]), baselineAxEve
     return (bestDelta, axChanged, lastEmb)
 }
 
+// Generic post-action verify (#22): type/scroll/key/drag callers that pass
+// verify: true get the same proof-of-effect click_and_verify returns —
+// semantic+patch delta >= expectDelta, or an AX mutation during the action.
+func genericVerify(before: (emb: [Float], localPatch: [UInt8])?, baselineAx: Int, around pt: CGPoint, params: [String: Any], engine: ANEFuseEngine) -> [String: Any] {
+    guard let b = before else { return ["verified": false, "verify": "unavailable"] }
+    let settleMs = max(60, min(2500, (params["settle_ms"] as? Int) ?? 220))
+    let expectDelta = (params["expect_delta"] as? Double) ?? 0.004
+    let (d, axc, emb1) = pollStateDelta(baseline: b, baselineAxEvents: baselineAx, around: pt, settleMs: settleMs, expectDelta: expectDelta, engine: engine)
+    if let e = emb1 { engine.lastStateEmb = e }
+    return ["verified": d >= expectDelta || (axc && expectDelta <= 0.1), "delta": round(d * 10000) / 10000, "ax_changed": axc]
+}
+
+func verifyAnchor(_ params: [String: Any], engine: ANEFuseEngine) -> CGPoint {
+    CGEvent(source: nil)?.location
+        ?? CGPoint(x: engine.lastGridOriginBounds.midX, y: engine.lastGridOriginBounds.midY)
+}
+
 func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngine) throws -> [String: Any] {
     if ACTUATION_METHODS.contains(method) {
         try engine.killSwitch.checkAllowed()
@@ -3445,6 +3462,15 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         let durMs = max(40, min(3000, (params["duration_ms"] as? Int) ?? 200))
         let (downT, dragT, upT, cgBtn) = mouseTypes(for: button)
 
+        // Verified drag: baseline the destination BEFORE the drop arrives so
+        // the delta isolates the drop itself.
+        let verify = (params["verify"] as? Bool) ?? false
+        var before: (emb: [Float], localPatch: [UInt8])? = nil
+        var axBefore = 0
+        if verify {
+            before = captureVerifySnapshot(around: p2, engine: engine)
+            axBefore = engine.axTracker.pushEventCount
+        }
         engine.killSwitch.noteSyntheticPoint(p1)
         CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p1, mouseButton: .left)?.post(tap: .cghidEventTap)
         usleep(20_000)
@@ -3472,21 +3498,38 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             usleep(sleepUs)
         }
         CGEvent(mouseEventSource: nil, mouseType: upT, mouseCursorPosition: p2, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
-        return ["ok": true, "from": [Int(p1.x), Int(p1.y)], "to": [Int(p2.x), Int(p2.y)]]
+        var resp: [String: Any] = ["ok": true, "from": [Int(p1.x), Int(p1.y)], "to": [Int(p2.x), Int(p2.y)]]
+        if verify {
+            for (k, v) in genericVerify(before: before, baselineAx: axBefore, around: p2, params: params, engine: engine) { resp[k] = v }
+        }
+        return resp
 
     case "scroll":
         _ = try checkFrontmostPolicy()
+        let verify = (params["verify"] as? Bool) ?? false
+        var anchor = verifyAnchor(params, engine: engine)
         if params["ref"] != nil || params["cell"] != nil || params["x"] != nil {
             let (pt, _) = try resolvePoint(params, engine: engine)
+            anchor = pt
             engine.killSwitch.noteSyntheticPoint(pt)
             CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
             usleep(15_000)
+        }
+        var before: (emb: [Float], localPatch: [UInt8])? = nil
+        var axBefore = 0
+        if verify {
+            before = captureVerifySnapshot(around: anchor, engine: engine)
+            axBefore = engine.axTracker.pushEventCount
         }
         let dx = Int32((params["dx"] as? Int) ?? 0)
         let dy = Int32((params["dy"] as? Int) ?? -5)
         let unit: CGScrollEventUnit = ((params["unit"] as? String) == "pixel") ? .pixel : .line
         CGEvent(scrollWheelEvent2Source: nil, units: unit, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)?.post(tap: .cghidEventTap)
-        return ["ok": true, "dx": Int(dx), "dy": Int(dy)]
+        var resp: [String: Any] = ["ok": true, "dx": Int(dx), "dy": Int(dy)]
+        if verify {
+            for (k, v) in genericVerify(before: before, baselineAx: axBefore, around: anchor, params: params, engine: engine) { resp[k] = v }
+        }
+        return resp
 
     case "type":
         _ = try checkFrontmostPolicy()
@@ -3495,6 +3538,10 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         }
         let useAx = (params["use_ax"] as? Bool) ?? true
         let pressEnter = (params["press_enter"] as? Bool) ?? false
+        let verify = (params["verify"] as? Bool) ?? false
+        var typeAnchor = verifyAnchor(params, engine: engine)
+        var typeBefore: (emb: [Float], localPatch: [UInt8])? = nil
+        var typeAxBefore = 0
         if params["ref"] != nil || params["cell"] != nil || params["x"] != nil {
             let (pt, ent) = try resolvePoint(params, engine: engine)
             // Drift guard: a kept ref keys on axPath, so a layout change can
@@ -3514,11 +3561,13 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
                     throw NSError(domain: "MacCUA", code: 409, userInfo: [NSLocalizedDescriptionKey: "Ref '\(e.ref)' resolved to a different element than the observed box — re-observe for a fresh ref"])
                 }
             }
+            typeAnchor = pt
             if useAx, let e = ent, !pressEnter, let pid = e.pid, let path = e.axPath,
                let axEl = walkAXPath(pid: pid, pathStr: path) {
                 _ = AXUIElementSetAttributeValue(axEl, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                 if AXUIElementSetAttributeValue(axEl, kAXValueAttribute as CFString, text as CFString) == .success {
-                    return ["ok": true, "mode": "ax_set_value", "chars": text.count]
+                    // .success IS the verification — the AX write landed.
+                    return ["ok": true, "mode": "ax_set_value", "chars": text.count, "verified": true]
                 }
             }
             engine.killSwitch.noteSyntheticPoint(pt)
@@ -3534,6 +3583,11 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             usleep(25_000)
             _ = try handleAction("key", ["combo": "backspace"], engine: engine)
             usleep(25_000)
+        }
+        // Baseline after focus/clear so the delta isolates the typed text.
+        if verify {
+            typeBefore = captureVerifySnapshot(around: typeAnchor, engine: engine)
+            typeAxBefore = engine.axTracker.pushEventCount
         }
         let delayMs = max(0, min(80, (params["delay_ms"] as? Int) ?? 6))
         let jitterMs = max(0, min(40, (params["jitter_ms"] as? Int) ?? 0))
@@ -3579,7 +3633,11 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             usleep(25_000)
             _ = try handleAction("key", ["combo": "return"], engine: engine)
         }
-        return ["ok": true, "mode": "cgevent", "chars": text.count, "press_enter": pressEnter]
+        var resp: [String: Any] = ["ok": true, "mode": "cgevent", "chars": text.count, "press_enter": pressEnter]
+        if verify {
+            for (k, v) in genericVerify(before: typeBefore, baselineAx: typeAxBefore, around: typeAnchor, params: params, engine: engine) { resp[k] = v }
+        }
+        return resp
 
     case "key":
         _ = try checkFrontmostPolicy()
@@ -3601,13 +3659,31 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         guard let kt = keyTok, let code = KEY_MAP[kt] else {
             throw NSError(domain: "MacCUA", code: 400, userInfo: [NSLocalizedDescriptionKey: "Unknown key in combo '\(combo)'"])
         }
+        let verify = (params["verify"] as? Bool) ?? false
+        var before: (emb: [Float], localPatch: [UInt8])? = nil
+        var axBefore = 0
+        var anchor = verifyAnchor(params, engine: engine)
+        if verify {
+            // A ref/cell target anchors the patch on the control the key is
+            // meant for; otherwise the cursor vicinity is the best proxy.
+            if params["ref"] != nil || params["cell"] != nil,
+               let (pt, _) = try? resolvePoint(params, engine: engine) {
+                anchor = pt
+            }
+            before = captureVerifySnapshot(around: anchor, engine: engine)
+            axBefore = engine.axTracker.pushEventCount
+        }
         let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
         let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
         down?.flags = flags; up?.flags = flags
         down?.post(tap: .cghidEventTap)
         usleep(20_000)
         up?.post(tap: .cghidEventTap)
-        return ["ok": true, "combo": combo]
+        var resp: [String: Any] = ["ok": true, "combo": combo]
+        if verify {
+            for (k, v) in genericVerify(before: before, baselineAx: axBefore, around: anchor, params: params, engine: engine) { resp[k] = v }
+        }
+        return resp
 
     case "key_down", "key_up":
         _ = try checkFrontmostPolicy()

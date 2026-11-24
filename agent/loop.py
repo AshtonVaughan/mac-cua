@@ -1140,18 +1140,21 @@ def run_agent_task(
                     else:
                         exec_res = mac.click(**ck)
                 elif atype == "type":
-                    tk: dict[str, Any] = {"text": str(act.get("text") or "")}
+                    tk: dict[str, Any] = {"text": str(act.get("text") or ""), "verify": True}
                     for k in ("ref", "cell", "x", "y", "clear", "press_enter"):
                         if k in act and act[k] is not None:
                             tk[k] = act[k]
                     exec_res = mac.rpc("type", tk)
                 elif atype == "key":
+                    # No verify here: invisible-but-successful combos (cmd+c)
+                    # would false-alarm. The daemon still supports verify=true
+                    # for callers that need it.
                     exec_res = mac.key(str(act.get("combo") or ""))
                 elif atype == "scroll":
-                    exec_res = mac.scroll(dx=int(act.get("dx", 0)), dy=int(act.get("dy", -5)), ref=act.get("ref"))
+                    exec_res = mac.scroll(dx=int(act.get("dx", 0)), dy=int(act.get("dy", -5)), ref=act.get("ref"), verify=True)
                 elif atype == "drag":
                     dk = {k: act[k] for k in ("from_ref", "to_ref", "from_cell", "to_cell", "x1", "y1", "x2", "y2") if k in act}
-                    exec_res = mac.drag(**dk)
+                    exec_res = mac.drag(verify=True, **dk)
                 elif atype == "batch":
                     subs = act.get("actions") or []
                     # Mirror daemon validation exactly: one malformed op

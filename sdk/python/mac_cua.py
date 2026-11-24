@@ -452,8 +452,9 @@ class MacCUA:
         button: str = "left",
         steps: int = 16,
         duration_ms: int = 200,
+        verify: bool = False,
     ) -> dict[str, Any]:
-        p: dict[str, Any] = {"button": button, "steps": steps, "duration_ms": duration_ms}
+        p: dict[str, Any] = {"button": button, "steps": steps, "duration_ms": duration_ms, "verify": verify}
         if from_ref is not None:
             p["from_ref"] = from_ref
         if to_ref is not None:
@@ -468,8 +469,8 @@ class MacCUA:
             p["x2"], p["y2"] = x2, y2
         return self.rpc("drag", p)
 
-    def scroll(self, *, dx: int = 0, dy: int = -5, ref: str | None = None, x: float | None = None, y: float | None = None, unit: str = "line") -> dict[str, Any]:
-        p: dict[str, Any] = {"dx": dx, "dy": dy, "unit": unit}
+    def scroll(self, *, dx: int = 0, dy: int = -5, ref: str | None = None, x: float | None = None, y: float | None = None, unit: str = "line", verify: bool = False) -> dict[str, Any]:
+        p: dict[str, Any] = {"dx": dx, "dy": dy, "unit": unit, "verify": verify}
         if ref is not None:
             p["ref"] = ref
         if x is not None and y is not None:
@@ -490,6 +491,7 @@ class MacCUA:
         delay_ms: int = 6,
         jitter_ms: int = 0,
         use_ax: bool = True,
+        verify: bool = False,
     ) -> dict[str, Any]:
         p: dict[str, Any] = {
             "text": text,
@@ -498,6 +500,7 @@ class MacCUA:
             "delay_ms": delay_ms,
             "jitter_ms": jitter_ms,
             "use_ax": use_ax,
+            "verify": verify,
         }
         if ref is not None:
             p["ref"] = ref
@@ -505,8 +508,8 @@ class MacCUA:
             p["x"], p["y"] = x, y
         return self.rpc("type", p)
 
-    def key(self, combo: str) -> dict[str, Any]:
-        return self.rpc("key", {"combo": combo})
+    def key(self, combo: str, *, verify: bool = False) -> dict[str, Any]:
+        return self.rpc("key", {"combo": combo, "verify": verify})
 
     def key_down(self, key: str, modifiers: list[str] | str | None = None) -> dict[str, Any]:
         p: dict[str, Any] = {"key": key}
