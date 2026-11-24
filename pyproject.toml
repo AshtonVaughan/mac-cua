@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mac-cua"
+version = "1.2.0"
+description = "Universal Apple Silicon ANE-Fuse Computer-Use Engine (SDK, Daemon, MCP, Studio, MLX Policy)"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+ml = ["mlx>=0.20", "numpy>=1.26"]
+
+[tool.setuptools]
+package-dir = {"" = "sdk/python"}
+py-modules = ["mac_cua"]

@@ -1,0 +1,1356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>mac-cua Studio — Apple Silicon ANE-Fuse Inspector</title>
+<style>
+  :root {
+    --bg: #0b0d11;
+    --panel: #11141b;
+    --panel2: #171b24;
+    --border: #242a38;
+    --border-hi: #354057;
+    --text: #e6ebf5;
+    --muted: #8b95aa;
+    --ax: #10b981;
+    --ocr: #38bdf8;
+    --icon: #f59e0b;
+    --fused: #a855f7;
+    --danger: #ef4444;
+    --accent: #6366f1;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; overflow: hidden; }
+  .app { display: grid; grid-template-rows: auto 1fr; height: 100vh; width: 100vw; overflow: hidden; }
+
+  /* Header */
+  header {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 7px 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border); min-width: 0;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; letter-spacing: -0.02em; font-size: 14px; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ax); box-shadow: 0 0 8px var(--ax); }
+  .dot.err { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px;
+    background: var(--panel2); border: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: var(--muted);
+    white-space: nowrap;
+  }
+  .pill strong { color: var(--text); font-weight: 600; }
+  .spacer { flex: 1; }
+  select, input, textarea, button {
+    font-family: inherit; font-size: 12px; color: var(--text);
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; outline: none;
+  }
+  select, input { padding: 5px 8px; }
+  select:focus, input:focus, textarea:focus { border-color: var(--accent); }
+  button {
+    padding: 5px 11px; cursor: pointer; font-weight: 500; transition: all 0.12s ease; white-space: nowrap;
+  }
+  button:hover { border-color: var(--border-hi); background: #1e2431; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: #5255e0; }
+  button.live-on { background: #065f46; border-color: var(--ax); color: #d1fae5; }
+  button.danger { border-color: #7f1d1d; color: #fca5a5; }
+  button.sm { padding: 3px 8px; font-size: 11px; }
+
+  /* Main layout */
+  .main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-height: 0; min-width: 0; }
+
+  /* Left Viewport */
+  .viewport-wrap { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
+  .toolbar {
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .layer-btn {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; opacity: 0.42; border: 1px solid var(--border); background: transparent;
+  }
+  .layer-btn.active { opacity: 1; background: var(--panel2); }
+  .swatch { width: 8px; height: 8px; border-radius: 2px; }
+  .canvas-stage {
+    position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 40%, #141925 0%, #090b0f 100%);
+    overflow: hidden; padding: 14px;
+  }
+  .stage-inner { position: relative; max-width: 100%; max-height: 100%; display: flex; }
+  #frameImg { display: block; max-width: 100%; max-height: calc(100vh - 135px); border-radius: 8px; border: 1px solid var(--border); user-select: none; }
+  #frameImg.zoomed { width: min(540px, 75vw); max-height: calc(100vh - 160px); height: auto; object-fit: contain; }
+  #overlay { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; border-radius: 8px; }
+  .tooltip {
+    position: fixed; pointer-events: none; z-index: 40; display: none;
+    background: rgba(11, 13, 17, 0.94); border: 1px solid var(--border-hi); border-radius: 6px;
+    padding: 6px 9px; font-family: var(--mono); font-size: 11px; box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+  }
+  .footer-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 6px 12px; background: var(--panel); border-top: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+  }
+
+  /* Right Sidebar */
+  .sidebar { display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+  .tabs { display: grid; grid-template-columns: repeat(5, 1fr); border-bottom: 1px solid var(--border); }
+  .tab {
+    padding: 10px 3px; text-align: center; font-weight: 600; font-size: 11px; color: var(--muted);
+    background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0; white-space: nowrap;
+  }
+  .rec-on { background: #991b1b !important; border-color: #ef4444 !important; color: #fff !important; }
+  .ml-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .mini-list { max-height: 115px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; font-family: var(--mono); font-size: 11px; }
+  .mini-row { display: flex; justify-content: space-between; gap: 6px; padding: 4px 6px; background: #0a0c10; border: 1px solid var(--border); border-radius: 5px; cursor: pointer; }
+  .mini-row:hover { border-color: var(--border-hi); }
+  .tab.active { color: var(--text); border-bottom-color: var(--accent); background: rgba(99, 102, 241, 0.08); }
+  .tab-pane { display: none; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; }
+  .tab-pane.active { display: flex; }
+
+  /* Elements list & inspector */
+  .search-row { padding: 10px; border-bottom: 1px solid var(--border); display: flex; gap: 6px; }
+  .search-row input { flex: 1; }
+  .el-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 3px; }
+  .el-row {
+    display: grid; grid-template-columns: 42px 52px 1fr auto; align-items: center; gap: 6px;
+    padding: 6px 8px; border-radius: 6px; border: 1px solid transparent; cursor: pointer;
+    font-size: 12px;
+  }
+  .el-row:hover { background: var(--panel2); }
+  .el-row.selected { background: rgba(99,102,241,0.14); border-color: var(--accent); }
+  .ref-tag { font-family: var(--mono); font-size: 11px; font-weight: 700; color: #c7d2fe; }
+  .src-badge {
+    font-family: var(--mono); font-size: 10px; padding: 1px 5px; border-radius: 4px; text-align: center; font-weight: 600;
+  }
+  .src-ax { background: rgba(16,185,129,0.16); color: #6ee7b7; }
+  .src-ocr { background: rgba(56,189,248,0.16); color: #7dd3fc; }
+  .src-icon { background: rgba(245,158,11,0.18); color: #fcd34d; }
+  .src-fused { background: rgba(168,85,247,0.18); color: #d8b4fe; }
+  .el-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .el-conf { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+
+  .action-card {
+    border-top: 1px solid var(--border); padding: 10px; background: #0e1117;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .card-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; display: flex; justify-content: space-between; }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .input-row { display: flex; gap: 6px; }
+  .input-row input { flex: 1; }
+  .log-line {
+    font-family: var(--mono); font-size: 11px; color: #93c5fd; background: var(--panel2);
+    padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  /* Telemetry tab */
+  .scroll-pane { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+  .stat-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .stat-box { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .stat-box .k { font-size: 11px; color: var(--muted); }
+  .stat-box .v { font-family: var(--mono); font-size: 18px; font-weight: 700; margin-top: 3px; }
+  .bar-track { height: 14px; border-radius: 7px; background: #0a0c10; border: 1px solid var(--border); overflow: hidden; display: flex; }
+  .bar-seg { height: 100%; transition: width 0.2s ease; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px; font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .legend span { display: inline-flex; align-items: center; gap: 4px; }
+  #sparkline { width: 100%; height: 76px; background: #0a0c10; border: 1px solid var(--border); border-radius: 8px; }
+  pre.code {
+    background: #0a0c10; border: 1px solid var(--border); border-radius: 8px; padding: 9px;
+    font-family: var(--mono); font-size: 11px; color: #cbd5e1; overflow-x: auto; line-height: 1.45;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  textarea.batch-editor {
+    width: 100%; min-height: 165px; resize: vertical; padding: 8px;
+    font-family: var(--mono); font-size: 11px; background: #0a0c10; line-height: 1.45;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><span id="statusDot" class="dot"></span> mac-cua Studio</div>
+    <span class="pill" id="pillDaemon">daemon: <strong>connecting…</strong></span>
+    <span class="pill" id="pillPerms">AX: <strong>?</strong> · SR: <strong>?</strong></span>
+    <span class="pill" id="pillTotal">total: <strong>—</strong></span>
+    <button class="sm danger" id="btnKillSwitch" title="Hardware Kill Switch (Ctrl+Opt+Cmd+Esc)">Kill Switch: ARMED</button>
+    <button class="sm" id="btnHeaderRec" title="Toggle Passive CGEventTap Shadow Recorder">● Rec</button>
+    <div class="spacer"></div>
+    <select id="selDisplay" title="Active Monitor (Multi-Display)">
+      <option value="0">Display 0</option>
+    </select>
+    <select id="selApp" title="Target App">
+      <option value="">Entire Screen</option>
+    </select>
+    <select id="selMode" title="Perception Mode">
+      <option value="tiled" selected>tiled (2×2 dirty-grid)</option>
+      <option value="fast">fast (~50–120ms)</option>
+      <option value="accurate">accurate (.acc OCR)</option>
+      <option value="dense">dense (1280px Det)</option>
+      <option value="ax_only">ax_only (~20ms)</option>
+      <option value="ocr_only">ocr_only (~90ms)</option>
+    </select>
+    <button class="primary" id="btnObserve">Observe</button>
+    <button id="btnLive">Live: OFF</button>
+    <button class="sm" id="btnClearCache" title="Clear SigLIP2 icon crop cache">Reset Cache</button>
+  </header>
+
+  <div class="main">
+    <!-- Left Live Visual Viewport -->
+    <div class="viewport-wrap">
+      <div class="toolbar">
+        <button class="layer-btn active" data-layer="ax"><span class="swatch" style="background:var(--ax)"></span>AX</button>
+        <button class="layer-btn active" data-layer="ocr"><span class="swatch" style="background:var(--ocr)"></span>OCR</button>
+        <button class="layer-btn active" data-layer="icon"><span class="swatch" style="background:var(--icon)"></span>SigLIP2 Icons</button>
+        <button class="layer-btn active" data-layer="fused"><span class="swatch" style="background:var(--fused)"></span>Fused</button>
+        <button class="layer-btn active" id="btnLabels">Labels</button>
+        <button class="layer-btn active" id="btnGrid"><span class="swatch" style="background:#22d3ee"></span><span id="btnGridTxt">Grid A1–X14</span></button>
+        <select id="selGrid" title="Grid Resolution & Micro-Zoom Subdivision" style="padding:3px 7px;font-size:11px;font-family:var(--mono);">
+          <option value="24x14x5" selected>24×14 · 5×5 (~16pt)</option>
+          <option value="24x14x4">24×14 · 4×4 (~20pt)</option>
+          <option value="16x9x4">16×9 · 4×4 (~30pt)</option>
+          <option value="32x18x4">32×18 · 4×4 (~15pt)</option>
+          <option value="32x18x5">32×18 · 5×5 (~12pt)</option>
+        </select>
+        <span class="pill" id="pillGridSpec" title="Coarse cell → micro-zoom cell size in logical macOS points" style="font-size:10px;padding:2px 7px;">80×77pt → 16×15pt</span>
+        <button class="sm danger" id="btnExitZoom" style="display:none">Exit Zoom</button>
+        <div class="spacer"></div>
+        <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer;">
+          <input type="checkbox" id="chkDirectClick" /> Direct Click on Canvas
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer;">
+          <input type="checkbox" id="chkEmbeddings" /> 768-d ML Vectors
+        </label>
+      </div>
+
+      <div class="canvas-stage">
+        <div class="stage-inner" id="stageInner">
+          <img id="frameImg" alt="Live macOS capture" />
+          <canvas id="overlay"></canvas>
+        </div>
+      </div>
+
+      <div class="footer-bar">
+        <span id="footerLeft">Click box to inspect · Shift+Click box to live-click on macOS</span>
+        <span id="footerRight">frame #0 · 0 elements</span>
+      </div>
+    </div>
+
+    <!-- Right Inspector Sidebar -->
+    <aside class="sidebar">
+      <div class="tabs">
+        <button class="tab active" data-tab="elements">Elements</button>
+        <button class="tab" data-tab="agent">Agent</button>
+        <button class="tab" data-tab="ml">MLX</button>
+        <button class="tab" data-tab="telemetry">Stats</button>
+        <button class="tab" data-tab="integrate">SDK</button>
+      </div>
+
+      <!-- TAB 1: Elements & Live Actuation -->
+      <div class="tab-pane active" id="tab-elements">
+        <div class="search-row">
+          <input id="elSearch" placeholder="Filter @ref, label, role, source…" />
+          <button class="sm" id="btnRefreshApps" title="Refresh running apps">↻ Apps</button>
+        </div>
+        <div class="el-list" id="elList"></div>
+        <div class="action-card">
+          <div class="card-title">
+            <span id="selTitle">No element selected</span>
+            <span id="selCoords" style="font-family:var(--mono)"></span>
+          </div>
+          <div class="btn-row">
+            <button class="primary sm" id="actClick">Click</button>
+            <button class="sm" id="actClickVerify" title="Click and verify state_delta; auto-escalates to 5×5 micro-zoom on miss">Click+Verify</button>
+            <button class="sm" id="actDblClick">Double</button>
+            <button class="sm" id="actRightClick">Right</button>
+            <button class="sm" id="actMove">Move</button>
+            <button class="sm" id="actScrollDown">↓</button>
+            <button class="sm" id="actScrollUp">↑</button>
+          </div>
+          <div class="input-row">
+            <input id="txtType" placeholder="Type live text (hardware keycodes)…" />
+            <button class="sm" id="actType">Type</button>
+            <button class="sm" id="actTypeEnter">↵</button>
+          </div>
+          <div class="input-row">
+            <input id="txtKey" placeholder="Hotkey combo (e.g. cmd+c, escape, cmd+l)…" />
+            <button class="sm" id="actKey">Send Key</button>
+          </div>
+          <div class="input-row">
+            <input id="txtCell" placeholder="Grid cell (e.g. M7 or M7.13)…" />
+            <button class="sm" id="actZoomCell">Zoom</button>
+            <button class="sm" id="actClickCell">Click Cell</button>
+          </div>
+          <div class="input-row">
+            <input id="txtTeachLabel" placeholder="Teach selected @ref / cell as icon label…" />
+            <button class="sm" id="actTeachIcon" style="border-color:var(--icon);color:#fcd34d;" title="Save SigLIP2 visual prototype in ~10ms">Teach Icon</button>
+          </div>
+          <div class="log-line" id="actionLog">Ready.</div>
+        </div>
+      </div>
+
+      <!-- TAB 2: Natural-Language Autonomous Agent Loop -->
+      <div class="tab-pane" id="tab-agent">
+        <div class="scroll-pane">
+          <div class="ml-card">
+            <div class="card-title"><span>Autonomous Agent Loop</span><span id="agentBadge" style="font-family:var(--mono)">IDLE</span></div>
+            <textarea class="batch-editor" id="agentGoal" style="min-height:74px" placeholder="Describe a task on your Mac (e.g. Open Calculator and compute 19 * 23, then copy the result)…">Open Calculator and compute 19 * 23</textarea>
+            <div class="input-row">
+              <select id="selAgentProvider" style="flex:1"><option value="auto">Auto-detect Provider</option></select>
+              <input id="agentMaxSteps" type="number" value="12" min="1" max="50" style="width:62px" title="Max Steps" />
+            </div>
+            <div class="input-row">
+              <input id="txtAgentModel" list="dlAgentModels" placeholder="Model (auto)…" style="flex:1" />
+              <datalist id="dlAgentModels"></datalist>
+            </div>
+            <div class="input-row">
+              <input id="txtAgentApiKey" type="password" placeholder="API Key (optional — uses env var if blank)…" style="flex:1" autocomplete="off" />
+            </div>
+            <div class="input-row">
+              <input id="txtAgentBaseUrl" placeholder="Optional Base URL (custom cloud / proxy)…" style="flex:1" />
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer;">
+              <input type="checkbox" id="chkAgentVision" /> Attach PNG Screenshot (VLM Vision Mode)
+            </label>
+            <div class="btn-row">
+              <button class="primary sm" id="btnRunAgent" style="flex:1">Run Task Live</button>
+              <button class="sm danger" id="btnStopAgent">Stop</button>
+            </div>
+            <pre class="code" id="agentOut" style="max-height:240px">Uses @uN scene graph + 24×14 grid + 5×5 auto-zoom + click_and_verify. Hardware Kill Switch (Ctrl+Opt+Cmd+Esc) aborts immediately.</pre>
+          </div>
+
+          <div class="ml-card">
+            <div class="card-title"><span>Taught Custom Icons (SigLIP2 Few-Shot)</span><button class="sm" id="btnRefreshIcons" style="padding:1px 6px;font-size:10px">↻</button></div>
+            <div class="mini-list" id="customIconList"><div class="mini-row" style="color:var(--muted)">No custom icons taught yet. Select any box or cell in Elements and click Teach Icon.</div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: Shadow Recorder & MLX Policy Trainer -->
+      <div class="tab-pane" id="tab-ml">
+        <div class="scroll-pane">
+          <div class="ml-card">
+            <div class="card-title"><span>Shadow Recorder (CGEventTap)</span><span id="recBadge" style="font-family:var(--mono)">IDLE</span></div>
+            <div class="input-row">
+              <input id="recTask" value="custom_task" placeholder="Task slug (e.g. calc_math, slack_reply)…" />
+              <button class="sm danger" id="btnRecToggle">● Record</button>
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer;">
+              <input type="checkbox" id="chkRecImages" /> Save 960px step thumbnails (optional)
+            </label>
+            <div class="mini-list" id="recRecent"><div class="mini-row" style="color:var(--muted)">Click Record and use your Mac normally — captures 24×14×9 + 768-d + exact (cell, dx, dy).</div></div>
+            <div class="card-title" style="margin-top:2px"><span>Saved Episodes</span><button class="sm" id="btnRefreshEp" style="padding:1px 6px;font-size:10px">↻</button></div>
+            <div class="mini-list" id="epList"><div class="mini-row" style="color:var(--muted)">No episodes recorded yet.</div></div>
+          </div>
+
+          <div class="ml-card">
+            <div class="card-title"><span>MLX Policy Trainer (M6 GPU)</span><span id="trainBadge" style="font-family:var(--mono)">READY</span></div>
+            <div class="input-row">
+              <input id="mlModelName" value="custom_policy" placeholder="Model name…" />
+              <input id="mlTaskFilter" placeholder="Task filter (all)…" />
+            </div>
+            <div class="input-row">
+              <input id="mlEpochs" type="number" value="80" min="10" max="500" style="width:76px" title="Epochs" />
+              <button class="primary sm" id="btnTrainMlx" style="flex:1">Train MLX Policy</button>
+            </div>
+            <pre class="code" id="trainOut" style="max-height:110px">Trains FiLM 2D Spatial Grid + 768-d Policy on M6 GPU (~1–2 ms inference).</pre>
+          </div>
+
+          <div class="ml-card">
+            <div class="card-title"><span>Closed-Loop MLX Runner</span><span id="runBadge" style="font-family:var(--mono)">IDLE</span></div>
+            <div class="input-row">
+              <select id="selMlModel" style="flex:1"><option value="">No trained models yet</option></select>
+              <button class="sm" id="btnRefreshModels" style="padding:3px 7px">↻</button>
+            </div>
+            <div class="input-row">
+              <input id="mlMaxSteps" type="number" value="12" min="1" max="200" style="width:66px" title="Max Steps" />
+              <input id="mlFps" type="number" value="10" min="1" max="20" style="width:58px" title="Max FPS" />
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);cursor:pointer;">
+                <input type="checkbox" id="chkMlLive" /> Live Clicks
+              </label>
+            </div>
+            <div class="btn-row">
+              <button class="primary sm" id="btnRunPolicy" style="flex:1">Run Policy</button>
+              <button class="sm danger" id="btnStopPolicy">Stop</button>
+            </div>
+            <pre class="code" id="runOut" style="max-height:120px">Dry Run previews predicted (cell, dx, dy) + obs/MLX latency safely. Enable Live Clicks to actuate (Ctrl+Opt+Cmd+Esc aborts).</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: Telemetry & ML Embeddings -->
+      <div class="tab-pane" id="tab-telemetry">
+        <div class="scroll-pane">
+          <div class="stat-grid">
+            <div class="stat-box"><div class="k">Total Frame Latency</div><div class="v" id="mTotal">—</div></div>
+            <div class="stat-box"><div class="k">Icon Cache Hit Rate</div><div class="v" id="mCache">—</div></div>
+            <div class="stat-box"><div class="k">Semantic State Delta</div><div class="v" id="mDelta">—</div></div>
+            <div class="stat-box"><div class="k">Detected / Fused</div><div class="v" id="mCounts">—</div></div>
+          </div>
+
+          <div>
+            <div class="card-title" style="margin-bottom:6px"><span>Stage Breakdown (ms)</span></div>
+            <div class="bar-track" id="stageBar"></div>
+            <div class="legend" id="stageLegend"></div>
+          </div>
+
+          <div>
+            <div class="card-title" style="margin-bottom:6px"><span>Frame Latency History (ms)</span><span id="sparkAvg"></span></div>
+            <canvas id="sparkline" width="360" height="76"></canvas>
+          </div>
+
+          <div>
+            <div class="card-title" style="margin-bottom:6px"><span>SigLIP2-Base 768-d State Embedding (ML Mode)</span></div>
+            <pre class="code" id="embPreview">Enable "768-d ML Vectors" above and click Observe to inspect live state vectors.</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: Batch Runner & SDK Snippets -->
+      <div class="tab-pane" id="tab-integrate">
+        <div class="scroll-pane">
+          <div>
+            <div class="card-title" style="margin-bottom:6px"><span>Speculative Action Batch Runner</span></div>
+            <textarea class="batch-editor" id="batchJson">[
+  {"op": "focus", "app": "Calculator", "launch": true},
+  {"op": "sleep", "ms": 350},
+  {"op": "assert_app", "app": "Calculator"},
+  {"op": "key", "combo": "escape"},
+  {"op": "type", "text": "7*6", "press_enter": true},
+  {"op": "sleep", "ms": 150},
+  {"op": "key", "combo": "cmd+c"}
+]</textarea>
+            <div class="btn-row" style="margin-top:6px">
+              <button class="primary sm" id="btnRunBatch">Run Batch Live</button>
+              <button class="sm" id="btnWaitChange">Wait For Change</button>
+            </div>
+            <pre class="code" id="batchOut" style="margin-top:8px;max-height:110px">Batch output appears here.</pre>
+          </div>
+
+          <div>
+            <div class="card-title" style="margin-bottom:6px"><span>Python SDK (Local Unix Socket or LAN Bridge)</span></div>
+            <pre class="code">from mac_cua import MacCUA
+
+# Local (0.02ms Unix socket):
+with MacCUA() as mac:
+    obs = mac.observe(mode="fast")
+    mac.click_and_verify(ref="u1")
+
+# Remote LAN / Docker (mac-cua bridge --token SECRET):
+with MacCUA(url="http://&lt;mac-ip&gt;:7788", token="SECRET") as mac:
+    obs = mac.observe(mode="fast")</pre>
+          </div>
+
+          <div>
+            <div class="card-title" style="margin-bottom:6px"><span>Authenticated WebSocket Bridge (/ws)</span></div>
+            <pre class="code">mac-cua bridge --port 7788 --token MY_SECRET
+# Connect: ws://&lt;mac-ip&gt;:7788/ws?token=MY_SECRET
+# Send: {"jsonrpc":"2.0","id":1,"method":"observe","params":{"mode":"fast"}}</pre>
+          </div>
+
+          <div>
+            <div class="card-title" style="margin-bottom:6px"><span>Node.js ESM SDK</span></div>
+            <pre class="code">import { MacCUA } from "./sdk/js/mac-cua.mjs";
+const mac = new MacCUA();
+const obs = await mac.observe({ mode: "fast" });</pre>
+          </div>
+
+          <div>
+            <div class="card-title" style="margin-bottom:6px"><span>Universal MCP Config</span></div>
+            <pre class="code">{
+  "mac-cua": {
+    "command": "python3",
+    "args": ["/path/to/mac-cua/adapters/mcp-server.py"]
+  }
+}</pre>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+const COLORS = { ax: "#10b981", ocr: "#38bdf8", icon: "#f59e0b", fused: "#a855f7" };
+const state = {
+  obs: null,
+  layers: { ax: true, ocr: true, icon: true, fused: true },
+  showLabels: true,
+  showGrid: true,
+  zoomCell: null,
+  selectedRef: null,
+  hoveredRef: null,
+  hoveredCell: null,
+  liveTimer: null,
+  busy: false,
+  history: [],
+};
+
+function gridColToLetters(index) {
+  let n = Math.max(0, index);
+  let s = "";
+  do {
+    s = String.fromCharCode(65 + (n % 26)) + s;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return s;
+}
+
+function parseGridSelect() {
+  const [cols, rows, micro] = ($("selGrid").value || "24x14x5").split("x").map(Number);
+  return { grid_cols: cols || 24, grid_rows: rows || 14, micro_sub: micro || 5 };
+}
+
+const $ = (id) => document.getElementById(id);
+const imgEl = $("frameImg");
+const canvas = $("overlay");
+const ctx = canvas.getContext("2d");
+const tooltip = $("tooltip");
+
+function setLog(msg, isErr = false) {
+  const el = $("actionLog");
+  el.textContent = msg;
+  el.style.color = isErr ? "#fca5a5" : "#93c5fd";
+}
+
+async function apiGet(path) {
+  const r = await fetch(path);
+  return r.json();
+}
+async function apiPost(path, body) {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return r.json();
+}
+
+async function refreshStatus() {
+  try {
+    const s = await apiGet("/api/status");
+    const ok = Boolean(s.ok);
+    $("statusDot").className = ok ? "dot" : "dot err";
+    const sc = s.scstream?.active ? "SCStream" : "1-shot";
+    $("pillDaemon").innerHTML = ok ? `daemon: <strong>PID ${s.pid}</strong> · <strong>${sc}</strong>` : `daemon: <strong>OFFLINE</strong>`;
+    $("pillPerms").innerHTML = `AX: <strong>${s.accessibility_trusted ? "ON" : "OFF"}</strong> · SR: <strong>${s.screen_recording_granted ? "ON" : "OFF"}</strong>`;
+    const ks = s.kill_switch || {};
+    state.killTripped = Boolean(ks.tripped);
+    const kb = $("btnKillSwitch");
+    if (state.killTripped) {
+      kb.textContent = "KILL TRIPPED — Resume";
+      kb.style.background = "#991b1b";
+      kb.style.color = "#fff";
+    } else {
+      kb.textContent = `Kill Switch: ${ks.tap_active ? "ARMED" : "API"}`;
+      kb.style.background = "";
+      kb.style.color = "";
+    }
+    if (Array.isArray(s.screens) && s.screens.length) {
+      const selD = $("selDisplay");
+      const curD = selD.value;
+      const html = s.screens.map((sc) =>
+        `<option value="${sc.index}">Display ${sc.index} (${sc.width}×${sc.height})</option>`
+      ).join("");
+      if (selD.dataset.sig !== html) {
+        selD.innerHTML = html;
+        selD.dataset.sig = html;
+      }
+      const activeSc = s.screens.find((sc) => sc.active);
+      selD.value = activeSc ? String(activeSc.index) : (curD || "0");
+    }
+    if (s.recorder) renderRecorderStatus(s.recorder);
+  } catch (e) {
+    $("statusDot").className = "dot err";
+    $("pillDaemon").innerHTML = `daemon: <strong>ERR</strong>`;
+  }
+}
+
+async function refreshApps() {
+  try {
+    const data = await apiGet("/api/apps");
+    const sel = $("selApp");
+    const prev = sel.value;
+    const names = [...new Set((data.windows || []).map((w) => w.owner).filter(Boolean))].sort();
+    sel.innerHTML = `<option value="">Entire 4K Screen</option>` +
+      names.map((n) => `<option value="${n.replace(/"/g, "&quot;")}">${n}</option>`).join("");
+    if (names.includes(prev)) sel.value = prev;
+  } catch {}
+}
+
+function visibleElements() {
+  if (!state.obs) return [];
+  const q = $("elSearch").value.trim().toLowerCase();
+  return (state.obs.elements || []).filter((e) => {
+    if (!state.layers[e.source]) return false;
+    if (!q) return true;
+    return (`@${e.ref} ${e.label} ${e.role} ${e.source}`).toLowerCase().includes(q);
+  });
+}
+
+function syncCanvasSize() {
+  const rect = imgEl.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawOverlay();
+}
+
+function toCanvasRect(box) {
+  const b = state.obs.bounds;
+  const rect = imgEl.getBoundingClientRect();
+  const sx = rect.width / Math.max(1, b.w);
+  const sy = rect.height / Math.max(1, b.h);
+  return {
+    x: (box.x - b.x) * sx,
+    y: (box.y - b.y) * sy,
+    w: box.w * sx,
+    h: box.h * sy,
+  };
+}
+
+function drawOverlay() {
+  const rect = imgEl.getBoundingClientRect();
+  ctx.clearRect(0, 0, rect.width, rect.height);
+  if (!state.obs || !rect.width) return;
+
+  // Draw 2x2 dirty tile outlines (when in tiled mode) + configurable symbolic Grid (e.g. 24x14 A1..X14 or 5x5 micro-grid)
+  const gInfo = state.obs.grid || { cols: 24, rows: 14, micro_sub: 5, mode: "macro_24x14" };
+  if (state.showGrid) {
+    if (Array.isArray(gInfo.tiles)) {
+      const tw = rect.width / 2, th = rect.height / 2;
+      for (const t of gInfo.tiles) {
+        if (t.dirty) {
+          ctx.fillStyle = "rgba(34, 211, 238, 0.05)";
+          ctx.fillRect(t.col * tw, t.row * th, tw, th);
+          ctx.strokeStyle = "rgba(34, 211, 238, 0.42)";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(t.col * tw + 1, t.row * th + 1, tw - 2, th - 2);
+        }
+      }
+    }
+    const cols = gInfo.cols || 24, rows = gInfo.rows || 14;
+    const cw = rect.width / cols, ch = rect.height / rows;
+
+    // Highlight hovered cell so unmarked UI locations are immediately pinpointable
+    if (state.hoveredCell && state.hoveredCell.c < cols && state.hoveredCell.r < rows) {
+      const hc = state.hoveredCell;
+      ctx.fillStyle = "rgba(34, 211, 238, 0.16)";
+      ctx.fillRect(hc.c * cw, hc.r * ch, cw, ch);
+      ctx.strokeStyle = "rgba(34, 211, 238, 0.85)";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(hc.c * cw + 0.5, hc.r * ch + 0.5, cw - 1, ch - 1);
+      if (gInfo.zoom_cell) {
+        // Center click crosshair inside hovered micro-cell
+        const cx = (hc.c + 0.5) * cw, cy = (hc.r + 0.5) * ch;
+        ctx.beginPath();
+        ctx.moveTo(cx - 5, cy); ctx.lineTo(cx + 5, cy);
+        ctx.moveTo(cx, cy - 5); ctx.lineTo(cx, cy + 5);
+        ctx.stroke();
+      }
+    }
+
+    // Minor gridlines
+    ctx.strokeStyle = gInfo.zoom_cell ? "rgba(34, 211, 238, 0.45)" : "rgba(34, 211, 238, 0.20)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let c = 1; c < cols; c++) { ctx.moveTo(c * cw, 0); ctx.lineTo(c * cw, rect.height); }
+    for (let r = 1; r < rows; r++) { ctx.moveTo(0, r * ch); ctx.lineTo(rect.width, r * ch); }
+    ctx.stroke();
+
+    // Subtle major guide lines every 4 cells on denser grids (24x14 / 32x18) for fast visual scanning
+    if (!gInfo.zoom_cell && cols >= 24) {
+      ctx.strokeStyle = "rgba(34, 211, 238, 0.36)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let c = 4; c < cols; c += 4) { ctx.moveTo(c * cw, 0); ctx.lineTo(c * cw, rect.height); }
+      for (let r = 4; r < rows; r += 4) { ctx.moveTo(0, r * ch); ctx.lineTo(rect.width, r * ch); }
+      ctx.stroke();
+    }
+
+    const fontSize = gInfo.zoom_cell ? (cw < 48 ? 9 : 11) : (cw < 28 ? 7 : cw < 42 ? 8 : 9);
+    ctx.font = `600 ${fontSize}px ui-monospace, Menlo, monospace`;
+    ctx.fillStyle = gInfo.zoom_cell ? "rgba(165, 243, 252, 0.92)" : "rgba(103, 232, 249, 0.72)";
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const subNum = r * cols + c + 1;
+        const lbl = gInfo.zoom_cell
+          ? (cw < 42 ? `.${subNum}` : `${gInfo.zoom_cell}.${subNum}`)
+          : `${gridColToLetters(c)}${r + 1}`;
+        ctx.fillText(lbl, c * cw + 2.5, r * ch + fontSize + 1.5);
+      }
+    }
+  }
+
+  const els = visibleElements();
+  for (const e of els) {
+    const r = toCanvasRect(e.box);
+    const col = COLORS[e.source] || "#94a3b8";
+    const isSel = e.ref === state.selectedRef;
+    const isHov = e.ref === state.hoveredRef;
+
+    ctx.lineWidth = isSel ? 2.5 : isHov ? 2 : 1.25;
+    ctx.strokeStyle = isSel ? "#ffffff" : col;
+    ctx.fillStyle = isSel ? "rgba(99,102,241,0.22)" : isHov ? `${col}33` : `${col}12`;
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+
+    if (state.showLabels || isSel || isHov) {
+      const tag = e.source === "icon" ? `${e.ref}:${e.label}` : e.ref;
+      ctx.font = "600 10px ui-monospace, Menlo, monospace";
+      const tw = ctx.measureText(tag).width + 6;
+      const ty = Math.max(0, r.y - 14);
+      ctx.fillStyle = isSel ? "#6366f1" : col;
+      ctx.fillRect(r.x, ty, tw, 13);
+      ctx.fillStyle = "#080a0f";
+      ctx.fillText(tag, r.x + 3, ty + 10);
+    }
+  }
+}
+
+function renderList() {
+  const list = $("elList");
+  const els = visibleElements();
+  list.innerHTML = els.map((e) => {
+    const sel = e.ref === state.selectedRef ? " selected" : "";
+    const cellTxt = e.cell ? `[${e.cell}] ` : "";
+    return `<div class="el-row${sel}" data-ref="${e.ref}">
+      <span class="ref-tag">@${e.ref}</span>
+      <span class="src-badge src-${e.source}">${e.source}</span>
+      <span class="el-label" title="${(e.label || "").replace(/"/g, "&quot;")}">${cellTxt}${e.label || e.role}</span>
+      <span class="el-conf">${Math.round((e.conf || 0) * 100)}%</span>
+    </div>`;
+  }).join("");
+
+  list.querySelectorAll(".el-row").forEach((row) => {
+    row.addEventListener("click", () => selectRef(row.dataset.ref));
+    row.addEventListener("mouseenter", () => { state.hoveredRef = row.dataset.ref; drawOverlay(); });
+    row.addEventListener("mouseleave", () => { state.hoveredRef = null; drawOverlay(); });
+  });
+}
+
+function selectRef(ref) {
+  state.selectedRef = ref;
+  const el = (state.obs?.elements || []).find((x) => x.ref === ref);
+  if (el) {
+    $("selTitle").textContent = `@${el.ref} · ${el.role} · "${(el.label || "").slice(0, 28)}"`;
+    $("selCoords").textContent = `(${el.box.cx}, ${el.box.cy})`;
+  } else {
+    $("selTitle").textContent = "No element selected";
+    $("selCoords").textContent = "";
+  }
+  renderList();
+  drawOverlay();
+}
+
+function renderTelemetry(obs) {
+  const tm = obs.timings_ms || {};
+  const st = obs.stats || {};
+  $("pillTotal").innerHTML = `total: <strong>${tm.total ?? "—"} ms</strong>`;
+  $("mTotal").textContent = `${tm.total ?? "—"} ms`;
+  const totalIcons = (st.icon_cache_hits || 0) + (st.icon_cache_misses || 0);
+  const hitPct = totalIcons ? Math.round((st.icon_cache_hits / totalIcons) * 100) : 100;
+  $("mCache").textContent = totalIcons ? `${hitPct}% (${st.icon_cache_hits}/${totalIcons})` : "n/a";
+  $("mDelta").textContent = String(obs.state_delta ?? "—");
+  $("mCounts").textContent = `${st.detected ?? 0} det / ${obs.count ?? 0} fused (${st.icons_rejected ?? 0} rej)`;
+  const srcNote = `${st.capture_source || "?"} · AX ${st.ax_cache_hit ? "HIT" : "walk"}`;
+  $("footerLeft").textContent = `Click box to inspect · Alt+Click cell to Zoom · ${srcNote}`;
+
+  const segs = [
+    ["capture", tm.capture || 0, "#3b82f6"],
+    ["parallel(AX/OCR/Det)", tm.parallel_wall || 0, "#10b981"],
+    ["classify(SigLIP2)", tm.classify || 0, "#f59e0b"],
+    ["state_emb", tm.state_emb || 0, "#a855f7"],
+  ];
+  const sum = segs.reduce((a, x) => a + x[1], 0) || 1;
+  $("stageBar").innerHTML = segs.map(([k, v, c]) =>
+    `<div class="bar-seg" style="width:${(v / sum) * 100}%;background:${c}" title="${k}: ${v}ms"></div>`
+  ).join("");
+  $("stageLegend").innerHTML = segs.map(([k, v, c]) =>
+    `<span><i class="swatch" style="background:${c}"></i>${k} ${v}ms</span>`
+  ).join("");
+
+  state.history.push(tm.total || 0);
+  if (state.history.length > 40) state.history.shift();
+  drawSparkline();
+
+  if (obs.state_embedding_preview) {
+    $("embPreview").textContent = `dim=${obs.state_embedding_dim} (L2-normalized Float32, SigLIP2-Base)\n[${obs.state_embedding_preview.join(", ")}, ...]`;
+  }
+}
+
+function drawSparkline() {
+  const c = $("sparkline");
+  const g = c.getContext("2d");
+  const w = c.width, h = c.height;
+  g.clearRect(0, 0, w, h);
+  const vals = state.history;
+  if (vals.length < 2) return;
+  const maxV = Math.max(100, ...vals);
+  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  $("sparkAvg").textContent = `avg ${avg.toFixed(0)}ms`;
+  g.strokeStyle = "#6366f1";
+  g.lineWidth = 2;
+  g.beginPath();
+  vals.forEach((v, i) => {
+    const x = (i / (vals.length - 1)) * (w - 12) + 6;
+    const y = h - 8 - (v / maxV) * (h - 16);
+    if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+  });
+  g.stroke();
+}
+
+async function doObserve() {
+  if (state.busy) return;
+  state.busy = true;
+  try {
+    const gCfg = parseGridSelect();
+    const body = {
+      mode: $("selMode").value,
+      include_embeddings: $("chkEmbeddings").checked,
+      classify_icons: true,
+      ...gCfg,
+    };
+    const app = $("selApp").value;
+    if (app) body.app = app;
+    else body.display_index = Number($("selDisplay").value || 0);
+    if (state.zoomCell) body.cell = state.zoomCell;
+    $("btnExitZoom").style.display = state.zoomCell ? "inline-flex" : "none";
+    $("btnExitZoom").textContent = state.zoomCell ? `Exit Zoom (${state.zoomCell})` : "Exit Zoom";
+    const obs = await apiPost("/api/observe", body);
+    if (obs.error) { setLog(`Observe error: ${obs.error}`, true); return; }
+    state.obs = obs;
+    if (obs.grid) {
+      const g = obs.grid;
+      $("btnGridTxt").textContent = g.zoom_cell
+        ? `Micro ${g.zoom_cell} (${g.cols}×${g.rows})`
+        : `Grid ${(g.range || "A1..X14").replace("..", "–")}`;
+      if (g.cell_w_pt && g.cell_h_pt) {
+        $("pillGridSpec").textContent = g.zoom_cell
+          ? `micro ${g.cell_w_pt}×${g.cell_h_pt}pt`
+          : `${g.cell_w_pt}×${g.cell_h_pt}pt → ${g.micro_w_pt}×${g.micro_h_pt}pt`;
+      }
+    }
+    if (obs.frame_url) {
+      imgEl.classList.toggle("zoomed", Boolean(obs.grid?.zoom_cell));
+      imgEl.onload = () => syncCanvasSize();
+      imgEl.src = obs.frame_url;
+    }
+    const dirtyTxt = obs.grid?.tiles ? ` · dirty tiles: ${obs.grid.dirty_tiles}/4` : "";
+    const zoomTxt = obs.grid?.zoom_cell ? ` · ZOOM ${obs.grid.zoom_cell}` : "";
+    $("footerRight").textContent = `frame #${obs.frame_id} · ${obs.count} elements${dirtyTxt}${zoomTxt}`;
+    renderList();
+    renderTelemetry(obs);
+    drawOverlay();
+  } catch (e) {
+    setLog(`Error: ${e.message}`, true);
+  } finally {
+    state.busy = false;
+  }
+}
+
+async function runRpc(method, params, refreshAfter = true) {
+  setLog(`Running ${method}…`);
+  const res = await apiPost("/api/rpc", { method, params });
+  if (!res.ok) {
+    setLog(`${method} failed: ${res.error}`, true);
+    return res;
+  }
+  setLog(`${method} OK (${res.elapsed_ms}ms): ${JSON.stringify(res.result)}`);
+  if (refreshAfter) setTimeout(doObserve, 160);
+  return res;
+}
+
+// Canvas interactions
+function hitTest(ev) {
+  if (!state.obs) return null;
+  const rect = canvas.getBoundingClientRect();
+  const mx = ev.clientX - rect.left;
+  const my = ev.clientY - rect.top;
+  // Prefer smallest overlapping element so nested buttons win over parent windows
+  let best = null, bestArea = Infinity;
+  for (const e of visibleElements()) {
+    const r = toCanvasRect(e.box);
+    if (mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h) {
+      const area = r.w * r.h;
+      if (area < bestArea) { best = e; bestArea = area; }
+    }
+  }
+  return best;
+}
+
+function canvasPointInfo(ev) {
+  const rect = canvas.getBoundingClientRect();
+  const gInfo = state.obs.grid || { cols: 24, rows: 14, micro_sub: 5 };
+  const cols = gInfo.cols || 24, rows = gInfo.rows || 14;
+  const nx = Math.min(0.9999, Math.max(0, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+  const ny = Math.min(0.9999, Math.max(0, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+  const cIdx = Math.min(cols - 1, Math.max(0, Math.floor(nx * cols)));
+  const rIdx = Math.min(rows - 1, Math.max(0, Math.floor(ny * rows)));
+  const dx = +(nx * cols - cIdx).toFixed(2);
+  const dy = +(ny * rows - rIdx).toFixed(2);
+  const label = gInfo.zoom_cell
+    ? `${gInfo.zoom_cell}.${rIdx * cols + cIdx + 1}`
+    : `${gridColToLetters(cIdx)}${rIdx + 1}`;
+  const b = state.obs.bounds || { x: 0, y: 0, w: 1920, h: 1080 };
+  const ptX = Math.round(b.x + nx * b.w);
+  const ptY = Math.round(b.y + ny * b.h);
+  return { c: cIdx, r: rIdx, dx, dy, label, ptX, ptY, isZoom: Boolean(gInfo.zoom_cell), microSub: gInfo.micro_sub || 5 };
+}
+
+canvas.addEventListener("mousemove", (ev) => {
+  if (!state.obs) return;
+  const hit = hitTest(ev);
+  const newRef = hit ? hit.ref : null;
+  const cellInfo = canvasPointInfo(ev);
+  const cellChanged = !state.hoveredCell || state.hoveredCell.c !== cellInfo.c || state.hoveredCell.r !== cellInfo.r;
+  if (newRef !== state.hoveredRef || cellChanged) {
+    state.hoveredRef = newRef;
+    state.hoveredCell = { c: cellInfo.c, r: cellInfo.r };
+    drawOverlay();
+  }
+  tooltip.style.display = "block";
+  tooltip.style.left = `${ev.clientX + 14}px`;
+  tooltip.style.top = `${ev.clientY + 14}px`;
+  if (hit) {
+    tooltip.textContent = `@${hit.ref} [${hit.source}] ${hit.role} "${hit.label}" (${Math.round(hit.conf * 100)}%) · ${cellInfo.label} @ (${hit.box.cx},${hit.box.cy})`;
+  } else if (cellInfo.isZoom) {
+    tooltip.textContent = `Micro ${cellInfo.label} @ (${cellInfo.ptX},${cellInfo.ptY}) · Shift+Click to click`;
+  } else {
+    tooltip.textContent = `Cell ${cellInfo.label} (${cellInfo.dx},${cellInfo.dy}) @ (${cellInfo.ptX},${cellInfo.ptY}) · Alt+Click for ${cellInfo.microSub}×${cellInfo.microSub} zoom`;
+  }
+});
+canvas.addEventListener("mouseleave", () => {
+  state.hoveredRef = null;
+  state.hoveredCell = null;
+  tooltip.style.display = "none";
+  drawOverlay();
+});
+canvas.addEventListener("click", (ev) => {
+  if (!state.obs) return;
+  const cellInfo = canvasPointInfo(ev);
+  $("txtCell").value = cellInfo.label;
+
+  if (ev.altKey && !state.zoomCell) {
+    state.zoomCell = cellInfo.label;
+    doObserve();
+    return;
+  }
+
+  const hit = hitTest(ev);
+  if (hit) {
+    selectRef(hit.ref);
+    if (ev.shiftKey || $("chkDirectClick").checked) {
+      runRpc("click", { ref: hit.ref });
+    }
+  } else if (ev.shiftKey || $("chkDirectClick").checked) {
+    runRpc("click", { cell: cellInfo.label });
+  }
+});
+
+// Wire controls
+$("btnObserve").onclick = doObserve;
+$("btnRefreshApps").onclick = refreshApps;
+$("btnClearCache").onclick = () => runRpc("clear_cache", {}, false);
+$("btnKillSwitch").onclick = async () => {
+  if (state.killTripped) {
+    await runRpc("reset_kill_switch", {}, false);
+  } else {
+    await runRpc("trigger_kill_switch", { reason: "Studio button" }, false);
+  }
+  refreshStatus();
+};
+$("btnLive").onclick = () => {
+  if (state.liveTimer) {
+    clearInterval(state.liveTimer);
+    state.liveTimer = null;
+    $("btnLive").textContent = "Live: OFF";
+    $("btnLive").classList.remove("live-on");
+  } else {
+    doObserve();
+    state.liveTimer = setInterval(doObserve, 650);
+    $("btnLive").textContent = "Live: ON";
+    $("btnLive").classList.add("live-on");
+  }
+};
+
+document.querySelectorAll(".layer-btn[data-layer]").forEach((btn) => {
+  btn.onclick = () => {
+    const l = btn.dataset.layer;
+    state.layers[l] = !state.layers[l];
+    btn.classList.toggle("active", state.layers[l]);
+    renderList();
+    drawOverlay();
+  };
+});
+$("btnLabels").onclick = () => {
+  state.showLabels = !state.showLabels;
+  $("btnLabels").classList.toggle("active", state.showLabels);
+  drawOverlay();
+};
+$("btnGrid").onclick = () => {
+  state.showGrid = !state.showGrid;
+  $("btnGrid").classList.toggle("active", state.showGrid);
+  drawOverlay();
+};
+$("selGrid").onchange = () => {
+  state.zoomCell = null;
+  doObserve();
+};
+$("selDisplay").onchange = async () => {
+  state.zoomCell = null;
+  const idx = Number($("selDisplay").value || 0);
+  await runRpc("set_display", { display_index: idx }, false);
+  setTimeout(doObserve, 220);
+};
+
+// --- Shadow Recorder & MLX Policy Controls ---
+function renderRecorderStatus(rec) {
+  state.recording = Boolean(rec.recording);
+  const hBtn = $("btnHeaderRec");
+  const tBtn = $("btnRecToggle");
+  if (state.recording) {
+    hBtn.textContent = `■ REC (${rec.steps_recorded || 0})`;
+    hBtn.classList.add("rec-on");
+    tBtn.textContent = `■ Stop (${rec.steps_recorded || 0})`;
+    tBtn.classList.add("rec-on");
+    $("recBadge").textContent = `REC · ${rec.steps_recorded || 0} steps · ${rec.duration_s || 0}s`;
+    $("recBadge").style.color = "#fca5a5";
+  } else {
+    hBtn.textContent = "● Rec";
+    hBtn.classList.remove("rec-on");
+    tBtn.textContent = "● Record";
+    tBtn.classList.remove("rec-on");
+    $("recBadge").textContent = "IDLE";
+    $("recBadge").style.color = "";
+  }
+  const evs = rec.recent_events || [];
+  if (evs.length) {
+    $("recRecent").innerHTML = evs.slice().reverse().map((ev) => {
+      const detail = ev.type === "key" ? `key:${ev.key}` : `${ev.cell} (${ev.cell_dx},${ev.cell_dy}) ${ev.target || ""}`;
+      return `<div class="mini-row"><span>#${ev.step} ${ev.type}</span><span style="color:#93c5fd">${detail.slice(0, 34)}</span></div>`;
+    }).join("");
+  }
+}
+
+async function toggleRecording() {
+  if (state.recording) {
+    const res = await runRpc("record_stop", {}, false);
+    if (res.ok) renderRecorderStatus({ recording: false });
+    refreshEpisodes();
+  } else {
+    const task = $("recTask").value.trim() || "custom_task";
+    const include_images = $("chkRecImages").checked;
+    const res = await runRpc("record_start", { task, include_images }, false);
+    if (res.ok && res.result) renderRecorderStatus(res.result);
+  }
+}
+$("btnHeaderRec").onclick = toggleRecording;
+$("btnRecToggle").onclick = toggleRecording;
+
+async function refreshEpisodes() {
+  const res = await apiPost("/api/rpc", { method: "record_list", params: {} });
+  const eps = res?.result?.episodes || [];
+  if (!eps.length) {
+    $("epList").innerHTML = `<div class="mini-row" style="color:var(--muted)">No episodes recorded yet.</div>`;
+    return;
+  }
+  $("epList").innerHTML = eps.map((e) =>
+    `<div class="mini-row" data-task="${(e.task || "").replace(/"/g, "&quot;")}" title="Click to filter training by this task">
+      <span>${e.task || e.episode_id}</span>
+      <span style="color:#6ee7b7">${e.steps || 0} steps · ${e.grid_cols || 24}×${e.grid_rows || 14}</span>
+    </div>`
+  ).join("");
+  $("epList").querySelectorAll(".mini-row[data-task]").forEach((row) => {
+    row.onclick = () => { $("mlTaskFilter").value = row.dataset.task; };
+  });
+}
+$("btnRefreshEp").onclick = refreshEpisodes;
+
+async function refreshMlModels() {
+  try {
+    const data = await apiGet("/api/ml/models");
+    const models = data.models || [];
+    const sel = $("selMlModel");
+    const prev = sel.value;
+    if (!models.length) {
+      sel.innerHTML = `<option value="">No trained models yet</option>`;
+      return;
+    }
+    sel.innerHTML = models.map((m) => {
+      const acc = m.val_metrics?.cell_top1 != null ? ` · cell ${m.val_metrics.cell_top1}%` : "";
+      const ms = m.infer_p50_ms != null ? ` · ${m.infer_p50_ms}ms` : "";
+      return `<option value="${m.name}">${m.name} (${m.grid}${acc}${ms})</option>`;
+    }).join("");
+    if (models.some((m) => m.name === prev)) sel.value = prev;
+  } catch {}
+}
+$("btnRefreshModels").onclick = refreshMlModels;
+
+let trainPoll = null;
+async function pollTrainStatus() {
+  const st = await apiGet("/api/ml/train/status");
+  if (st.error) {
+    $("trainBadge").textContent = "ERROR";
+    $("trainOut").textContent = `Training error:\n${st.error}`;
+    clearInterval(trainPoll); trainPoll = null;
+    return;
+  }
+  if (st.running) {
+    const pct = Math.round((st.progress || 0) * 100);
+    $("trainBadge").textContent = `TRAINING ${pct}%`;
+    $("trainOut").textContent = `Epoch ${st.epoch || 0}/${st.epochs || "?"} | loss=${st.loss ?? "…"} | act=${st.action_acc ?? "…"}% | cell=${st.cell_top1 ?? "…"}%`;
+  } else if (st.ok) {
+    $("trainBadge").textContent = `DONE (${st.infer_p50_ms}ms)`;
+    $("trainOut").textContent = JSON.stringify({
+      name: st.name, device: st.device, steps: st.steps, grid: st.grid,
+      final_loss: st.final_loss, val: st.val_metrics, infer_p50_ms: st.infer_p50_ms, elapsed_s: st.elapsed_s,
+    }, null, 2);
+    clearInterval(trainPoll); trainPoll = null;
+    refreshMlModels();
+  }
+}
+$("btnTrainMlx").onclick = async () => {
+  const body = {
+    name: $("mlModelName").value.trim() || "custom_policy",
+    task: $("mlTaskFilter").value.trim(),
+    epochs: Number($("mlEpochs").value || 80),
+  };
+  const r = await apiPost("/api/ml/train", body);
+  if (!r.ok) { $("trainOut").textContent = r.error || "Failed to start training"; return; }
+  $("trainBadge").textContent = "STARTING…";
+  if (trainPoll) clearInterval(trainPoll);
+  trainPoll = setInterval(pollTrainStatus, 600);
+};
+
+let runPoll = null;
+async function pollRunStatus() {
+  const st = await apiGet("/api/ml/run/status");
+  $("runBadge").textContent = st.running ? `RUNNING (${st.steps_completed || 0}/${st.max_steps || "?"})` : (st.stop_reason || "IDLE");
+  if (st.error) {
+    $("runOut").textContent = `Runner error:\n${st.error}`;
+  } else if (Array.isArray(st.trace) && st.trace.length) {
+    $("runOut").textContent = st.trace.slice(-6).map((t) =>
+      `#${t.step} ${t.type} ${t.cell}(${t.cell_dx},${t.cell_dy}) [${Math.round((t.action_conf||0)*100)}%] · obs ${t.obs_ms}ms + mlx ${t.mlx_infer_ms}ms`
+    ).join("\n");
+  }
+  if (!st.running && runPoll) {
+    clearInterval(runPoll); runPoll = null;
+    refreshStatus();
+  }
+}
+$("btnRunPolicy").onclick = async () => {
+  const model = $("selMlModel").value;
+  if (!model) { $("runOut").textContent = "Train a model first!"; return; }
+  const r = await apiPost("/api/ml/run", {
+    model,
+    max_steps: Number($("mlMaxSteps").value || 12),
+    fps: Number($("mlFps").value || 10),
+    live: $("chkMlLive").checked,
+  });
+  if (!r.ok) { $("runOut").textContent = r.error || "Failed to start runner"; return; }
+  $("runBadge").textContent = "RUNNING…";
+  if (runPoll) clearInterval(runPoll);
+  runPoll = setInterval(pollRunStatus, 450);
+};
+$("btnStopPolicy").onclick = async () => {
+  await apiPost("/api/ml/stop", {});
+  $("runBadge").textContent = "STOPPED";
+};
+$("btnExitZoom").onclick = () => {
+  state.zoomCell = null;
+  doObserve();
+};
+$("actZoomCell").onclick = () => {
+  const c = $("txtCell").value.trim().toUpperCase();
+  if (!c) return;
+  state.zoomCell = c.split(".")[0];
+  doObserve();
+};
+$("actClickCell").onclick = () => {
+  const c = $("txtCell").value.trim().toUpperCase();
+  if (!c) return;
+  runRpc("click", { cell: c });
+};
+$("elSearch").oninput = () => { renderList(); drawOverlay(); };
+
+document.querySelectorAll(".tab").forEach((t) => {
+  t.onclick = () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+    document.querySelectorAll(".tab-pane").forEach((x) => x.classList.remove("active"));
+    t.classList.add("active");
+    $(`tab-${t.dataset.tab}`).classList.add("active");
+  };
+});
+
+// Live action buttons
+$("actClick").onclick = () => state.selectedRef && runRpc("click", { ref: state.selectedRef });
+$("actClickVerify").onclick = () => {
+  if (state.selectedRef) runRpc("click_and_verify", { ref: state.selectedRef });
+  else if ($("txtCell").value.trim()) runRpc("click_and_verify", { cell: $("txtCell").value.trim().toUpperCase() });
+};
+$("actTeachIcon").onclick = async () => {
+  const label = $("txtTeachLabel").value.trim();
+  if (!label) { setLog("Enter an icon label first (e.g. deploy, huddle)", true); return; }
+  const params = { label };
+  if (state.selectedRef) params.ref = state.selectedRef;
+  else if ($("txtCell").value.trim()) params.cell = $("txtCell").value.trim().toUpperCase();
+  else { setLog("Select an @uN element or click a grid cell first", true); return; }
+  const res = await runRpc("teach_icon", params, true);
+  if (res.ok) {
+    $("txtTeachLabel").value = "";
+    refreshCustomIcons();
+  }
+};
+
+async function refreshCustomIcons() {
+  const res = await apiPost("/api/rpc", { method: "list_custom_icons", params: {} });
+  const icons = res?.result?.icons || [];
+  const box = $("customIconList");
+  if (!icons.length) {
+    box.innerHTML = `<div class="mini-row" style="color:var(--muted)">No custom icons taught yet. Select any box or cell in Elements and click Teach Icon.</div>`;
+    return;
+  }
+  box.innerHTML = icons.map((ic) =>
+    `<div class="mini-row">
+      <span style="color:#fcd34d">${ic.label} <span style="color:var(--muted)">(${ic.box_w}×${ic.box_h}pt)</span></span>
+      <button class="sm danger" data-del-icon="${ic.id}" style="padding:0 5px;font-size:10px">✕</button>
+    </div>`
+  ).join("");
+  box.querySelectorAll("[data-del-icon]").forEach((btn) => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      await runRpc("delete_custom_icon", { id: btn.dataset.delIcon }, true);
+      refreshCustomIcons();
+    };
+  });
+}
+$("btnRefreshIcons").onclick = refreshCustomIcons;
+
+let agentProviders = [];
+async function refreshAgentProviders() {
+  try {
+    const data = await apiGet("/api/agent/providers");
+    agentProviders = data.providers || [];
+    const sel = $("selAgentProvider");
+    sel.innerHTML = agentProviders.map((p) =>
+      `<option value="${p.id}">${p.ready ? "● " : "○ "}${p.label}</option>`
+    ).join("");
+    if (data.recommended) sel.value = data.recommended;
+    syncAgentModelHints();
+  } catch {}
+}
+function syncAgentModelHints() {
+  const p = agentProviders.find((x) => x.id === $("selAgentProvider").value);
+  if (!p) return;
+  $("txtAgentModel").value = p.default_model || "";
+  $("txtAgentBaseUrl").value = p.base_url || "";
+  $("dlAgentModels").innerHTML = (p.models || []).map((m) => `<option value="${m}"></option>`).join("");
+}
+$("selAgentProvider").onchange = syncAgentModelHints;
+
+let agentPoll = null;
+async function pollAgentStatus() {
+  const st = await apiGet("/api/agent/status");
+  $("agentBadge").textContent = st.running
+    ? `STEP ${st.steps_completed || 0}/${st.max_steps || "?"}`
+    : (st.stop_reason || "IDLE").toUpperCase();
+  if (st.error) {
+    $("agentOut").textContent = `Agent error:\n${st.error}`;
+  } else if (Array.isArray(st.trace) && st.trace.length) {
+    const lines = st.trace.slice(-8).map((t) => {
+      const a = t.action || {};
+      const actTxt = a.action === "click" ? `click(${a.ref || a.cell})` : a.action === "type" ? `type(${JSON.stringify(a.text || "")})` : `${a.action}(${a.app || a.cell || a.combo || ""})`;
+      return `#${t.step} [${t.obs_ms}ms+${t.llm_ms}ms] ${actTxt}\n   ${(t.thought || "").slice(0, 72)}`;
+    });
+    if (st.summary) lines.push(`\nDONE: ${st.summary}`);
+    $("agentOut").textContent = lines.join("\n");
+  }
+  if (!st.running && agentPoll) {
+    clearInterval(agentPoll); agentPoll = null;
+    doObserve();
+    refreshStatus();
+  }
+}
+$("btnRunAgent").onclick = async () => {
+  const goal = $("agentGoal").value.trim();
+  if (!goal) return;
+  const r = await apiPost("/api/agent/run", {
+    goal,
+    provider: $("selAgentProvider").value,
+    model: $("txtAgentModel").value.trim(),
+    api_key: $("txtAgentApiKey").value.trim(),
+    base_url: $("txtAgentBaseUrl").value.trim(),
+    max_steps: Number($("agentMaxSteps").value || 12),
+    vision: $("chkAgentVision").checked,
+    mode: $("selMode").value === "tiled" ? "tiled" : "fast",
+  });
+  if (!r.ok) { $("agentOut").textContent = r.error || "Failed to launch agent"; return; }
+  $("agentBadge").textContent = "RUNNING…";
+  $("agentOut").textContent = `Running: "${goal}"…`;
+  if (agentPoll) clearInterval(agentPoll);
+  agentPoll = setInterval(pollAgentStatus, 700);
+};
+$("btnStopAgent").onclick = async () => {
+  await apiPost("/api/agent/stop", {});
+  $("agentBadge").textContent = "STOPPED";
+};
+$("actDblClick").onclick = () => state.selectedRef && runRpc("click", { ref: state.selectedRef, clicks: 2, use_ax: false });
+$("actRightClick").onclick = () => state.selectedRef && runRpc("click", { ref: state.selectedRef, button: "right", use_ax: false });
+$("actMove").onclick = () => state.selectedRef && runRpc("move", { ref: state.selectedRef, smooth: true, duration_ms: 180 }, false);
+$("actScrollDown").onclick = () => runRpc("scroll", { dy: -5, ...(state.selectedRef ? { ref: state.selectedRef } : {}) });
+$("actScrollUp").onclick = () => runRpc("scroll", { dy: 5, ...(state.selectedRef ? { ref: state.selectedRef } : {}) });
+$("actType").onclick = () => {
+  const txt = $("txtType").value;
+  if (!txt) return;
+  runRpc("type", { text: txt, ...(state.selectedRef ? { ref: state.selectedRef } : {}) });
+};
+$("actTypeEnter").onclick = () => {
+  const txt = $("txtType").value;
+  if (!txt) return;
+  runRpc("type", { text: txt, press_enter: true, ...(state.selectedRef ? { ref: state.selectedRef } : {}) });
+};
+$("actKey").onclick = () => {
+  const combo = $("txtKey").value.trim();
+  if (!combo) return;
+  runRpc("key", { combo });
+};
+
+$("btnRunBatch").onclick = async () => {
+  try {
+    const actions = JSON.parse($("batchJson").value);
+    const res = await runRpc("batch", { actions });
+    $("batchOut").textContent = JSON.stringify(res, null, 2);
+  } catch (e) {
+    $("batchOut").textContent = `JSON error: ${e.message}`;
+  }
+};
+$("btnWaitChange").onclick = async () => {
+  const res = await runRpc("wait_for_change", { timeout_ms: 4000, min_delta: 0.015 }, true);
+  $("batchOut").textContent = JSON.stringify(res, null, 2);
+};
+
+window.addEventListener("resize", syncCanvasSize);
+
+// Boot
+refreshStatus();
+refreshApps();
+refreshEpisodes();
+refreshMlModels();
+refreshCustomIcons();
+refreshAgentProviders();
+doObserve();
+setInterval(() => {
+  refreshStatus();
+  if (state.recording) {
+    apiPost("/api/rpc", { method: "record_status", params: {} }).then((r) => {
+      if (r.ok && r.result) renderRecorderStatus(r.result);
+    }).catch(() => {});
+  }
+}, 2000);
+</script>
+</body>
+</html>

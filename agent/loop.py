@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""Universal Natural-Language Autonomous Agent Loop for mac-cua.
+
+Zero external dependencies (pure Python stdlib). Drives macOS using mac-cua's
+@uN scene graph + 24x14 symbolic grid + 5x5 micro-zoom + click_and_verify +
+hardware kill switch, powered by any LLM/VLM provider:
+  - deepseek    (official https://api.deepseek.com/v1, DEEPSEEK_API_KEY)
+  - gemini      (GEMINI_API_KEY / GOOGLE_API_KEY)
+  - anthropic   (ANTHROPIC_API_KEY)
+  - openrouter  (OPENROUTER_API_KEY)
+  - openai      (OPENAI_API_KEY or OpenAI-compatible --base-url)
+  - ollama      (optional local http://127.0.0.1:11434)
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+PROJ_DIR = Path(__file__).resolve().parent.parent
+ENV_FILE = Path.home() / ".mac-cua" / ".env"
+sys.path.insert(0, str(PROJ_DIR / "sdk" / "python"))
+from mac_cua import MacCUA, MacCUAError  # noqa: E402
+
+
+def load_mac_cua_env() -> None:
+    """Load ~/.mac-cua/.env into os.environ without overriding explicit env vars."""
+    if not ENV_FILE.is_file():
+        return
+    try:
+        for raw in ENV_FILE.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
+    except Exception:
+        pass
+
+
+load_mac_cua_env()
+
+SYSTEM_PROMPT = """You are an autonomous macOS Computer-Use agent powered by mac-cua (Apple Silicon ANE-Fuse).
+You receive the live desktop scene graph with:
+- Elements addressed by compact refs `@u1..@uN`, source (`ax`/`ocr`/`icon`/`fused`), symbolic grid cell (`A1..X14` or zoomed micro-cell `M7.1..M7.25`), role, and label.
+- If a visual icon or target is NOT listed in `@uN` elements, use `zoom_cell` on its enclosing coarse cell (e.g. `"M7"`) to get a native-4K 5x5 micro-grid (`M7.1..M7.25`), or click a cell directly.
+- Never access password managers or Keychain.
+
+Respond with STRICTLY ONE valid JSON object (no markdown fences, no extra prose) using one of these actions:
+- {"thought": "...", "action": "focus", "app": "Calculator", "launch": true}
+- {"thought": "...", "action": "click", "ref": "u12", "verify": true}
+- {"thought": "...", "action": "click", "cell": "M7.13", "verify": true}
+- {"thought": "...", "action": "zoom_cell", "cell": "M7"}
+- {"thought": "...", "action": "type", "text": "hello", "ref": "u5", "clear": false, "press_enter": true}
+- {"thought": "...", "action": "key", "combo": "cmd+c"}
+- {"thought": "...", "action": "scroll", "dy": -5}
+- {"thought": "...", "action": "drag", "from_cell": "C4", "to_cell": "J4"}
+- {"thought": "...", "action": "batch", "actions": [{"op": "key", "combo": "escape"}, {"op": "type", "text": "7*6", "press_enter": true}]}
+- {"thought": "...", "action": "wait", "ms": 400}
+- {"thought": "...", "action": "done", "summary": "What was accomplished"}
+"""
+
+
+def discover_providers() -> dict[str, Any]:
+    """Detect available cloud (preferred) & optional local LLM/VLM providers without leaking keys."""
+    load_mac_cua_env()
+    providers: list[dict[str, Any]] = []
+
+    # 1. Official DeepSeek API (V4.1 Flash 1017 = deepseek-flash, V4 Pro = deepseek-v4-pro)
+    has_ds = bool(os.environ.get("DEEPSEEK_API_KEY"))
+    providers.append({
+        "id": "deepseek",
+        "label": "DeepSeek (Official API)",
+        "ready": has_ds,
+        "default_model": "deepseek-flash",
+        "models": ["deepseek-flash", "deepseek-v4-pro"],
+        "base_url": "https://api.deepseek.com/v1",
+    })
+
+    # 2. Google Gemini (Cloud — fast & vision-native)
+    has_gem = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
+    providers.append({
+        "id": "gemini",
+        "label": "Google Gemini (Cloud)",
+        "ready": has_gem,
+        "default_model": "gemini-2.5-flash",
+        "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
+    })
+
+    # 3. Anthropic Claude (Cloud)
+    has_ant = bool(os.environ.get("ANTHROPIC_API_KEY"))
+    providers.append({
+        "id": "anthropic",
+        "label": "Anthropic Claude (Cloud)",
+        "ready": has_ant,
+        "default_model": "claude-sonnet-4-5",
+        "models": ["claude-sonnet-4-5", "claude-3-7-sonnet-latest"],
+    })
+
+    # 4. OpenRouter (Cloud multi-model router)
+    has_or = bool(os.environ.get("OPENROUTER_API_KEY"))
+    providers.append({
+        "id": "openrouter",
+        "label": "OpenRouter (Cloud)",
+        "ready": has_or,
+        "default_model": "google/gemini-2.5-flash",
+        "models": [
+            "google/gemini-2.5-flash",
+            "anthropic/claude-sonnet-4",
+            "openai/gpt-4.1-mini",
+            "qwen/qwen2.5-vl-72b-instruct",
+        ],
+    })
+
+    # 5. OpenAI / Compatible Cloud API
+    has_oai = bool(os.environ.get("OPENAI_API_KEY"))
+    providers.append({
+        "id": "openai",
+        "label": "OpenAI / Compat API",
+        "ready": has_oai,
+        "default_model": "gpt-4.1-mini",
+        "models": ["gpt-4.1-mini", "gpt-4o"],
+        "base_url": os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+    })
+
+    # 6. Optional Local Ollama
+    ollama_models: list[str] = []
+    ollama_url = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+    try:
+        req = urllib.request.Request(f"{ollama_url}/api/tags")
+        with urllib.request.urlopen(req, timeout=0.8) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            ollama_models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+    except Exception:
+        pass
+    providers.append({
+        "id": "ollama",
+        "label": "Ollama (Optional Local)",
+        "ready": len(ollama_models) > 0,
+        "default_model": ollama_models[0] if ollama_models else "qwen2.5-vl:7b",
+        "models": ollama_models or ["qwen2.5-vl:7b"],
+        "base_url": ollama_url,
+    })
+
+    # Always recommend cloud providers first (DeepSeek official API #1 when configured)
+    cloud_order = ("deepseek", "gemini", "anthropic", "openrouter", "openai")
+    recommended = next((pid for pid in cloud_order if any(p["id"] == pid and p["ready"] for p in providers)), "deepseek")
+    return {"recommended": recommended, "providers": providers}
+
+
+def format_scene_graph(obs: dict[str, Any], max_elements: int = 90) -> str:
+    g = obs.get("grid") or {}
+    b = obs.get("bounds") or {}
+    zoom_note = f" | ZOOMED CELL {g['zoom_cell']} ({g.get('cols')}x{g.get('rows')} micro)" if g.get("zoom_cell") else ""
+    lines = [
+        f"Frontmost App: {obs.get('app', '')} ({obs.get('bundle_id', '')})",
+        f"Bounds: {b.get('w', 0)}x{b.get('h', 0)} | Grid: {g.get('range', 'A1..X14')} ({g.get('cols')}x{g.get('rows')}){zoom_note}",
+        f"Cursor: {obs.get('cursor')} | State Delta: {obs.get('state_delta')}",
+        "Elements:",
+    ]
+    elems = obs.get("elements") or []
+    # Prioritize interactive AX/icon/fused elements, then OCR
+    priority = {"ax": 0, "icon": 1, "fused": 2, "ocr": 3}
+    ranked = sorted(elems, key=lambda e: (priority.get(e.get("source", "ocr"), 4), -(e.get("conf", 0))))
+    for e in ranked[:max_elements]:
+        lbl = str(e.get("label") or "").replace("\n", " ")[:60]
+        val = f" val={str(e['value'])[:24]!r}" if e.get("value") else ""
+        lines.append(f"  @{e['ref']} [{e.get('source')}] [{e.get('cell', '')}] {e.get('role')} {lbl!r}{val}")
+    if len(elems) > max_elements:
+        lines.append(f"  ... ({len(elems) - max_elements} more elements omitted)")
+    return "\n".join(lines)
+
+
+def extract_json_action(raw: str) -> dict[str, Any]:
+    text = raw.strip()
+    # Strip <think>...</think> reasoning blocks (e.g. Qwen3 / DeepSeek-R1) and code fences
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*```$", "", text)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", text, flags=re.DOTALL)
+        if m:
+            return json.loads(m.group(0))
+        raise ValueError(f"Model did not return valid JSON action: {raw[:240]}")
+
+
+def _http_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float = 45.0) -> dict[str, Any]:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **headers}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")[:400]
+        raise RuntimeError(f"HTTP {e.code} from {url}: {err_body}") from e
+
+
+def call_llm(
+    *,
+    provider: str,
+    model: str,
+    messages: list[dict[str, str]],
+    image_b64: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> str:
+    prov = provider.lower()
+
+    if prov == "ollama":
+        url = (base_url or os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")).rstrip("/") + "/api/chat"
+        o_msgs: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        for i, m in enumerate(messages):
+            entry: dict[str, Any] = {"role": m["role"], "content": m["content"]}
+            if image_b64 and i == len(messages) - 1 and m["role"] == "user":
+                entry["images"] = [image_b64]
+            o_msgs.append(entry)
+        res = _http_json(
+            url,
+            {
+                "model": model,
+                "messages": o_msgs,
+                "stream": False,
+                "format": "json",
+                "think": False,
+                "options": {"temperature": 0.1, "num_ctx": 4096, "num_predict": 256},
+            },
+            {},
+            timeout=120.0,
+        )
+        return str((res.get("message") or {}).get("content", ""))
+
+    if prov in ("deepseek", "openrouter", "openai"):
+        load_mac_cua_env()
+        if prov == "deepseek":
+            url = (base_url or os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")).rstrip("/") + "/chat/completions"
+            key = api_key or os.environ.get("DEEPSEEK_API_KEY", "")
+            headers = {"Authorization": f"Bearer {key}"}
+            if not key:
+                raise RuntimeError("DEEPSEEK_API_KEY is not set (add to ~/.mac-cua/.env or API Key field)")
+        elif prov == "openrouter":
+            url = (base_url or "https://openrouter.ai/api/v1").rstrip("/") + "/chat/completions"
+            key = api_key or os.environ.get("OPENROUTER_API_KEY", "")
+            headers = {"Authorization": f"Bearer {key}", "HTTP-Referer": "https://mac-cua.local", "X-Title": "mac-cua Studio"}
+            if not key:
+                raise RuntimeError("OPENROUTER_API_KEY is not set")
+        else:
+            url = (base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/") + "/chat/completions"
+            key = api_key or os.environ.get("OPENAI_API_KEY", "local")
+            headers = {"Authorization": f"Bearer {key}"}
+        c_msgs: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        for i, m in enumerate(messages):
+            if image_b64 and i == len(messages) - 1 and m["role"] == "user":
+                c_msgs.append({
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": m["content"]},
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
+                    ],
+                })
+            else:
+                c_msgs.append({"role": m["role"], "content": m["content"]})
+        payload: dict[str, Any] = {"model": model, "messages": c_msgs, "temperature": 0.1, "max_tokens": 1024}
+        if prov == "deepseek":
+            # Disable extended thinking tokens on deepseek-flash for sub-second GUI control latency
+            payload["thinking"] = {"type": "disabled"}
+        res = _http_json(url, payload, headers)
+        return str(((res.get("choices") or [{}])[0].get("message") or {}).get("content", ""))
+
+    if prov == "gemini":
+        key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY", "")
+        if not key:
+            raise RuntimeError("GEMINI_API_KEY (or GOOGLE_API_KEY) is not set")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+        contents = []
+        for i, m in enumerate(messages):
+            role = "user" if m["role"] == "user" else "model"
+            parts: list[dict[str, Any]] = [{"text": m["content"]}]
+            if image_b64 and i == len(messages) - 1 and role == "user":
+                parts.append({"inline_data": {"mime_type": "image/png", "data": image_b64}})
+            contents.append({"role": role, "parts": parts})
+        payload = {
+            "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": contents,
+            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+        }
+        res = _http_json(url, payload, {})
+        parts_out = (((res.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])
+        return str(parts_out[0].get("text", ""))
+
+    if prov == "anthropic":
+        key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+        if not key:
+            raise RuntimeError("ANTHROPIC_API_KEY is not set")
+        url = "https://api.anthropic.com/v1/messages"
+        a_msgs = []
+        for i, m in enumerate(messages):
+            if image_b64 and i == len(messages) - 1 and m["role"] == "user":
+                a_msgs.append({
+                    "role": "user",
+                    "content": [
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": image_b64}},
+                        {"type": "text", "text": m["content"]},
+                    ],
+                })
+            else:
+                a_msgs.append({"role": m["role"], "content": m["content"]})
+        res = _http_json(
+            url,
+            {"model": model, "max_tokens": 512, "system": SYSTEM_PROMPT, "messages": a_msgs},
+            {"x-api-key": key, "anthropic-version": "2023-06-01"},
+        )
+        return "".join(b.get("text", "") for b in (res.get("content") or []) if b.get("type") == "text")
+
+    raise ValueError(f"Unsupported provider: {provider}")
+
+
+def run_agent_task(
+    goal: str,
+    *,
+    provider: str = "auto",
+    model: str | None = None,
+    mode: str = "fast",
+    max_steps: int = 12,
+    vision: bool = False,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    status_file: Path | None = None,
+    mock_plan: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    if provider == "auto" and not mock_plan:
+        disc = discover_providers()
+        provider = disc["recommended"]
+        if not model:
+            pinfo = next((p for p in disc["providers"] if p["id"] == provider), None)
+            model = pinfo["default_model"] if pinfo else "google/gemini-2.5-flash"
+    if not model:
+        model = "google/gemini-2.5-flash"
+
+    trace: list[dict[str, Any]] = []
+    history_msgs: list[dict[str, str]] = []
+    stop_reason = "max_steps"
+    summary = ""
+    shot_path = Path("/tmp/mac-cua-agent-step.png")
+
+    def write_status(running: bool, err: str = "") -> None:
+        if status_file is not None:
+            status_file.parent.mkdir(parents=True, exist_ok=True)
+            status_file.write_text(json.dumps({
+                "running": running,
+                "goal": goal,
+                "provider": provider,
+                "model": model,
+                "steps_completed": len(trace),
+                "max_steps": max_steps,
+                "stop_reason": stop_reason if not running else "",
+                "summary": summary,
+                "error": err,
+                "trace": trace[-20:],
+            }), encoding="utf-8")
+
+    write_status(True)
+    pending_zoom: str | None = None
+
+    with MacCUA(auto_start=True) as mac:
+        for step in range(max_steps):
+            ks = mac.status().get("kill_switch") or {}
+            if ks.get("tripped"):
+                stop_reason = f"kill_switch: {ks.get('reason', '')}"
+                break
+
+            t_obs0 = time.perf_counter()
+            obs = mac.observe(
+                mode="fast" if pending_zoom else mode,
+                cell=pending_zoom,
+                save_screenshot=str(shot_path) if vision else None,
+            )
+            obs_ms = round((time.perf_counter() - t_obs0) * 1000, 1)
+            used_zoom = pending_zoom
+            pending_zoom = None
+
+            img_b64: str | None = None
+            if vision and shot_path.is_file():
+                img_b64 = base64.b64encode(shot_path.read_bytes()).decode("ascii")
+
+            scene_txt = format_scene_graph(obs)
+            user_msg = f"Goal: {goal}\nStep {step + 1}/{max_steps}\n\n{scene_txt}"
+            # Keep conversation window compact (last 4 turns + current observation)
+            turn_msgs = history_msgs[-8:] + [{"role": "user", "content": user_msg}]
+
+            t_llm0 = time.perf_counter()
+            if mock_plan is not None:
+                act = mock_plan[min(step, len(mock_plan) - 1)]
+                raw_reply = json.dumps(act)
+            else:
+                try:
+                    raw_reply = call_llm(
+                        provider=provider,
+                        model=model,
+                        messages=turn_msgs,
+                        image_b64=img_b64,
+                        base_url=base_url,
+                        api_key=api_key,
+                    )
+                    act = extract_json_action(raw_reply)
+                except Exception as exc:
+                    stop_reason = f"llm_error: {exc}"
+                    write_status(False, str(exc))
+                    return {"ok": False, "error": str(exc), "stop_reason": stop_reason, "steps": len(trace), "trace": trace}
+            llm_ms = round((time.perf_counter() - t_llm0) * 1000, 1)
+
+            # Re-check kill switch right after LLM wait before touching mouse/keyboard
+            ks = mac.status().get("kill_switch") or {}
+            if ks.get("tripped"):
+                stop_reason = f"kill_switch: {ks.get('reason', '')}"
+                break
+
+            atype = str(act.get("action") or "").lower()
+            thought = str(act.get("thought") or "")
+            exec_res: Any = {}
+            try:
+                if atype == "done":
+                    summary = str(act.get("summary") or thought or "Task complete.")
+                    stop_reason = "done"
+                    trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": {"done": True}})
+                    write_status(True)
+                    break
+                elif atype == "zoom_cell":
+                    pending_zoom = str(act.get("cell") or "").strip().upper()
+                    exec_res = {"zoom_scheduled": pending_zoom}
+                elif atype == "focus":
+                    exec_res = mac.focus(str(act.get("app") or ""), launch=bool(act.get("launch", True)))
+                elif atype in ("click", "click_cell"):
+                    ck: dict[str, Any] = {}
+                    for k in ("ref", "cell", "cell_dx", "cell_dy", "x", "y", "button", "clicks", "modifiers", "use_ax", "smooth"):
+                        if k in act and act[k] is not None:
+                            ck[k] = act[k]
+                    if bool(act.get("verify", True)):
+                        exec_res = mac.click_and_verify(**ck)
+                    else:
+                        exec_res = mac.click(**ck)
+                elif atype == "type":
+                    tk: dict[str, Any] = {"text": str(act.get("text") or "")}
+                    for k in ("ref", "cell", "x", "y", "clear", "press_enter"):
+                        if k in act and act[k] is not None:
+                            tk[k] = act[k]
+                    exec_res = mac.rpc("type", tk)
+                elif atype == "key":
+                    exec_res = mac.key(str(act.get("combo") or ""))
+                elif atype == "scroll":
+                    exec_res = mac.scroll(dx=int(act.get("dx", 0)), dy=int(act.get("dy", -5)), ref=act.get("ref"))
+                elif atype == "drag":
+                    dk = {k: act[k] for k in ("from_ref", "to_ref", "from_cell", "to_cell", "x1", "y1", "x2", "y2") if k in act}
+                    exec_res = mac.drag(**dk)
+                elif atype == "batch":
+                    exec_res = mac.batch(act.get("actions") or [])
+                elif atype == "wait":
+                    ms = max(50, min(5000, int(act.get("ms", 400))))
+                    time.sleep(ms / 1000.0)
+                    exec_res = {"slept_ms": ms}
+                else:
+                    exec_res = {"error": f"Unknown action '{atype}'"}
+            except MacCUAError as exc:
+                exec_res = {"error": str(exc)}
+                if "kill switch" in str(exc).lower():
+                    stop_reason = str(exc)
+                    trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": exec_res})
+                    break
+
+            trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": exec_res})
+            history_msgs.append({"role": "user", "content": f"Step {step + 1} App={obs.get('app')} Zoom={used_zoom} Count={obs.get('count')}"})
+            history_msgs.append({"role": "assistant", "content": f"{raw_reply}\nResult: {json.dumps(exec_res)[:240]}"})
+            write_status(True)
+            if not pending_zoom:
+                time.sleep(0.18)
+
+    write_status(False)
+    return {
+        "ok": True,
+        "goal": goal,
+        "provider": provider,
+        "model": model,
+        "stop_reason": stop_reason,
+        "summary": summary,
+        "steps": len(trace),
+        "trace": trace,
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Run natural-language mac-cua Agent Loop")
+    ap.add_argument("goal", nargs="?", help="Natural language task goal")
+    ap.add_argument("--providers", action="store_true", help="List detected providers and exit")
+    ap.add_argument("--provider", default="auto", choices=["auto", "deepseek", "gemini", "anthropic", "openrouter", "openai", "ollama"])
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--mode", default="fast", choices=["fast", "tiled", "accurate"])
+    ap.add_argument("--max-steps", type=int, default=12)
+    ap.add_argument("--vision", action="store_true", help="Attach live PNG screenshot to LLM requests")
+    ap.add_argument("--base-url", default=None)
+    ap.add_argument("--status-file", default=None)
+    args = ap.parse_args()
+
+    if args.providers:
+        print(json.dumps(discover_providers(), indent=2))
+        return 0
+    if not args.goal:
+        ap.error("Provide a goal string (or --providers)")
+
+    res = run_agent_task(
+        args.goal,
+        provider=args.provider,
+        model=args.model,
+        mode=args.mode,
+        max_steps=args.max_steps,
+        vision=args.vision,
+        base_url=args.base_url,
+        status_file=Path(args.status_file) if args.status_file else None,
+    )
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

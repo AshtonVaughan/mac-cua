@@ -1,0 +1,22 @@
+# Python / MLX virtual environments & build artifacts
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Compiled macOS binaries & app bundles (rebuild via ./scripts/build.sh)
+bin/mac-cua-daemon
+bin/MacCUA.app/
+
+# Compiled CoreML model bundles (place or symlink into models/)
+models/*.mlmodelc
+models/*.mlpackage
+
+# Secrets & local runtime state
+.env
+.env.*
+*.log
+*.tmp
+.DS_Store

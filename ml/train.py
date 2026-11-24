@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Train a lightweight MacCUAPolicy in Apple MLX from recorded ShadowRecorder episodes."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import mlx.core as mx
+import mlx.nn as nn
+import mlx.optimizers as optim
+import numpy as np
+
+ML_DIR = Path(__file__).resolve().parent
+if str(ML_DIR) not in sys.path:
+    sys.path.insert(0, str(ML_DIR))
+
+from dataset import (  # noqa: E402
+    ACTION_TO_IDX,
+    ACTION_TYPES,
+    DEFAULT_DATASETS_DIR,
+    DEFAULT_MODELS_DIR,
+    load_dataset,
+)
+from policy import MacCUAPolicy  # noqa: E402
+
+
+def compute_loss(
+    model: MacCUAPolicy,
+    state_emb: mx.array,
+    grid_tensor: mx.array,
+    prev_ctx: mx.array,
+    y_action: mx.array,
+    y_cell: mx.array,
+    y_offset: mx.array,
+    y_has_point: mx.array,
+    y_key: mx.array,
+    y_scroll_dy: mx.array,
+) -> mx.array:
+    out = model(state_emb, grid_tensor, prev_ctx)
+
+    # 1. Action type classification loss
+    l_act = mx.mean(nn.losses.cross_entropy(out["action_logits"], y_action))
+
+    # 2. Masked spatial grid cell pointer loss
+    pt_mask = y_has_point
+    pt_denom = mx.maximum(mx.sum(pt_mask), mx.array(1.0))
+    l_cell_all = nn.losses.cross_entropy(out["cell_logits"], y_cell)
+    l_cell = mx.sum(l_cell_all * pt_mask) / pt_denom
+
+    # 3. Masked continuous sub-cell (dx, dy) regression at the ground-truth cell
+    b = y_cell.shape[0]
+    b_idx = mx.arange(b)
+    pred_off = out["cell_offsets"][b_idx, y_cell]  # [B, 2]
+    l_off_all = mx.mean((pred_off - y_offset) ** 2, axis=-1)
+    l_off = mx.sum(l_off_all * pt_mask) / pt_denom
+
+    # 4. Masked key classification loss
+    key_mask = (y_action == ACTION_TO_IDX["key"]).astype(mx.float32)
+    key_denom = mx.maximum(mx.sum(key_mask), mx.array(1.0))
+    l_key = mx.sum(nn.losses.cross_entropy(out["key_logits"], y_key) * key_mask) / key_denom
+
+    # 5. Masked scroll regression loss
+    scr_mask = (y_action == ACTION_TO_IDX["scroll"]).astype(mx.float32)
+    scr_denom = mx.maximum(mx.sum(scr_mask), mx.array(1.0))
+    l_scr = mx.sum(((out["scroll_dy"] - y_scroll_dy) ** 2) * scr_mask) / scr_denom
+
+    return l_act + 1.5 * l_cell + 2.5 * l_off + l_key + 0.5 * l_scr
+
+
+def evaluate_metrics(model: MacCUAPolicy, ds, idx: np.ndarray) -> dict[str, float]:
+    s = mx.array(ds.state_emb[idx])
+    g = mx.array(ds.grid_tensor[idx])
+    p = mx.array(ds.prev_ctx[idx])
+    out = model(s, g, p)
+    mx.eval(out)
+
+    pred_act = np.asarray(mx.argmax(out["action_logits"], axis=-1))
+    pred_cell = np.asarray(mx.argmax(out["cell_logits"], axis=-1))
+    pred_off_all = np.asarray(out["cell_offsets"])
+
+    y_act = ds.y_action[idx]
+    y_cell = ds.y_cell[idx]
+    y_pt = ds.y_has_point[idx] > 0.5
+    y_off = ds.y_offset[idx]
+
+    act_acc = float(np.mean(pred_act == y_act))
+    if np.any(y_pt):
+        cell_acc = float(np.mean(pred_cell[y_pt] == y_cell[y_pt]))
+        gt_offs = pred_off_all[np.arange(len(idx)), y_cell]
+        off_l1 = float(np.mean(np.abs(gt_offs[y_pt] - y_off[y_pt])))
+        # Combined pixel-normalized error on predicted cell + predicted offset
+        p_row, p_col = pred_cell[y_pt] // ds.grid_cols, pred_cell[y_pt] % ds.grid_cols
+        t_row, t_col = y_cell[y_pt] // ds.grid_cols, y_cell[y_pt] % ds.grid_cols
+        p_off = pred_off_all[np.arange(len(idx)), pred_cell][y_pt]
+        px_err_x = np.abs((p_col + p_off[:, 0]) / ds.grid_cols - (t_col + y_off[y_pt, 0]) / ds.grid_cols)
+        px_err_y = np.abs((p_row + p_off[:, 1]) / ds.grid_rows - (t_row + y_off[y_pt, 1]) / ds.grid_rows)
+        norm_err = float(np.mean(np.hypot(px_err_x, px_err_y)))
+    else:
+        cell_acc, off_l1, norm_err = 1.0, 0.0, 0.0
+
+    return {
+        "action_acc": round(act_acc * 100.0, 1),
+        "cell_top1": round(cell_acc * 100.0, 1),
+        "offset_l1": round(off_l1, 4),
+        "norm_point_err": round(norm_err, 4),
+    }
+
+
+def benchmark_inference_ms(model: MacCUAPolicy, rows: int, cols: int, runs: int = 40) -> float:
+    s = mx.zeros((1, 768), dtype=mx.float32)
+    g = mx.zeros((1, rows, cols, 9), dtype=mx.float32)
+    p = mx.zeros((1, 10), dtype=mx.float32)
+    # Warmup
+    for _ in range(5):
+        out = model(s, g, p)
+        mx.eval(out)
+    times = []
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        out = model(s, g, p)
+        mx.eval(out)
+        times.append((time.perf_counter() - t0) * 1000.0)
+    times.sort()
+    return round(times[len(times) // 2], 3)
+
+
+def train_policy(
+    *,
+    name: str = "custom_policy",
+    task: str | None = None,
+    datasets_dir: Path = DEFAULT_DATASETS_DIR,
+    models_dir: Path = DEFAULT_MODELS_DIR,
+    episodes: list[str] | None = None,
+    epochs: int = 80,
+    batch_size: int = 32,
+    lr: float = 2e-3,
+    seed: int = 42,
+    status_file: Path | None = None,
+) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    np.random.seed(seed)
+    mx.random.seed(seed)
+
+    ds = load_dataset(datasets_dir=datasets_dir, task_filter=task, episode_ids=episodes)
+    n = ds.size
+    perm = np.random.permutation(n)
+    if n >= 10:
+        n_val = max(2, int(round(n * 0.2)))
+        val_idx, tr_idx = perm[:n_val], perm[n_val:]
+    else:
+        tr_idx = perm
+        val_idx = perm
+
+    model = MacCUAPolicy(
+        grid_rows=ds.grid_rows,
+        grid_cols=ds.grid_cols,
+        num_actions=len(ACTION_TYPES),
+        num_keys=len(ds.key_vocab),
+    )
+    mx.eval(model.parameters())
+
+    optimizer = optim.AdamW(learning_rate=lr, weight_decay=1e-4)
+    loss_and_grad_fn = nn.value_and_grad(model, compute_loss)
+
+    def write_status(obj: dict[str, Any]) -> None:
+        if status_file is not None:
+            status_file.parent.mkdir(parents=True, exist_ok=True)
+            status_file.write_text(json.dumps(obj), encoding="utf-8")
+
+    history: list[dict[str, Any]] = []
+    last_loss = 0.0
+    for ep in range(1, epochs + 1):
+        np.random.shuffle(tr_idx)
+        ep_losses: list[float] = []
+        for start in range(0, len(tr_idx), batch_size):
+            b_idx = tr_idx[start : start + batch_size]
+            loss, grads = loss_and_grad_fn(
+                model,
+                mx.array(ds.state_emb[b_idx]),
+                mx.array(ds.grid_tensor[b_idx]),
+                mx.array(ds.prev_ctx[b_idx]),
+                mx.array(ds.y_action[b_idx]),
+                mx.array(ds.y_cell[b_idx]),
+                mx.array(ds.y_offset[b_idx]),
+                mx.array(ds.y_has_point[b_idx]),
+                mx.array(ds.y_key[b_idx]),
+                mx.array(ds.y_scroll_dy[b_idx]),
+            )
+            optimizer.update(model, grads)
+            mx.eval(model.parameters(), optimizer.state, loss)
+            ep_losses.append(float(loss.item()))
+        last_loss = float(np.mean(ep_losses)) if ep_losses else 0.0
+        if ep == 1 or ep % max(1, epochs // 10) == 0 or ep == epochs:
+            val_m = evaluate_metrics(model, ds, val_idx)
+            rec = {"epoch": ep, "epochs": epochs, "loss": round(last_loss, 4), **val_m}
+            history.append(rec)
+            write_status({"running": ep < epochs, "name": name, "progress": round(ep / epochs, 3), **rec})
+
+    tr_metrics = evaluate_metrics(model, ds, tr_idx)
+    val_metrics = evaluate_metrics(model, ds, val_idx)
+    infer_ms = benchmark_inference_ms(model, ds.grid_rows, ds.grid_cols)
+    elapsed_s = round(time.perf_counter() - t0, 2)
+
+    out_dir = models_dir / name
+    extra_cfg = {
+        "name": name,
+        "task": task or "",
+        "micro_sub": ds.micro_sub,
+        "action_types": ACTION_TYPES,
+        "key_vocab": ds.key_vocab,
+        "episodes": ds.episode_ids,
+        "num_steps": ds.size,
+        "trained_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    model.save_checkpoint(out_dir, extra_config=extra_cfg)
+
+    summary = {
+        "ok": True,
+        "name": name,
+        "model_dir": str(out_dir),
+        "device": str(mx.default_device()),
+        "episodes": len(ds.episode_ids),
+        "steps": ds.size,
+        "grid": f"{ds.grid_cols}x{ds.grid_rows}",
+        "epochs": epochs,
+        "final_loss": round(last_loss, 4),
+        "train_metrics": tr_metrics,
+        "val_metrics": val_metrics,
+        "infer_p50_ms": infer_ms,
+        "elapsed_s": elapsed_s,
+        "history": history,
+    }
+    (out_dir / "metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    write_status({"running": False, **summary})
+    return summary
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Train mac-cua MLX Behavioral Cloning Policy")
+    ap.add_argument("--name", default="custom_policy")
+    ap.add_argument("--task", default=None)
+    ap.add_argument("--datasets-dir", default=str(DEFAULT_DATASETS_DIR))
+    ap.add_argument("--models-dir", default=str(DEFAULT_MODELS_DIR))
+    ap.add_argument("--episodes", nargs="*", default=None)
+    ap.add_argument("--epochs", type=int, default=80)
+    ap.add_argument("--batch-size", type=int, default=32)
+    ap.add_argument("--lr", type=float, default=2e-3)
+    ap.add_argument("--status-file", default=None)
+    args = ap.parse_args()
+
+    res = train_policy(
+        name=args.name,
+        task=args.task,
+        datasets_dir=Path(args.datasets_dir),
+        models_dir=Path(args.models_dir),
+        episodes=args.episodes,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        lr=args.lr,
+        status_file=Path(args.status_file) if args.status_file else None,
+    )
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

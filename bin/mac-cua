@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Universal CLI for mac-cua (daemon, perception, actuation, grid, display, icons, agent, MLX, bridge, service, MCP)."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+PROJ = Path(__file__).resolve().parent.parent
+VENV_PY = PROJ / ".venv" / "bin" / "python"
+sys.path.insert(0, str(PROJ / "sdk" / "python"))
+from mac_cua import MacCUA  # noqa: E402
+
+
+def usage() -> None:
+    print(
+        "Usage: mac-cua <command> [args]\n"
+        "  start | stop | status | ui | menubar | bridge [--port 7788] [--token TOK] | bench\n"
+        "  observe [mode] [app]             (fast|tiled|accurate|dense|ax_only)\n"
+        "  apps [filter] | focus <app> [--launch]\n"
+        "  grid <16x9|24x14|32x18> | display <index>\n"
+        "  click <ref|cell|x y> [--verify] | type <text> [--enter] | key <combo>\n"
+        "  teach <label> <ref|cell> | icons (list custom taught icons)\n"
+        "  agent \"<goal>\" [--provider auto|deepseek|gemini|anthropic|openrouter|openai|ollama] [--model M] [--vision]\n"
+        "  record start [task] [--images] | stop | status | list\n"
+        "  train [args...]                  (MLX behavioral-cloning trainer)\n"
+        "  run-policy [args...]             (Live MLX policy executor)\n"
+        "  service install|uninstall|status (macOS launchd auto-start)\n"
+        "  mcp-config | mcp-install         (Print or install MCP config in OMP/Claude/Cursor)"
+    )
+
+
+def install_mcp_configs() -> dict:
+    entry = {"command": "python3", "args": [str(PROJ / "adapters" / "mcp-server.py")]}
+    targets = [
+        Path.home() / ".omp" / "agent" / "mcp.json",
+        Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json",
+        Path.home() / ".cursor" / "mcp.json",
+    ]
+    updated = []
+    skipped = []
+    for cfg_path in targets:
+        if not cfg_path.is_file():
+            skipped.append(str(cfg_path))
+            continue
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        servers = data.setdefault("mcpServers", {})
+        servers["mac-cua"] = entry
+        cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        updated.append(str(cfg_path))
+    return {"updated": updated, "skipped_missing": skipped, "entry": entry}
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if not args or args[0] in ("-h", "--help"):
+        usage()
+        return 0
+
+    cmd = args[0]
+    if cmd == "ui":
+        return subprocess.call(["python3", str(PROJ / "ui" / "server.py"), *args[1:]])
+    if cmd in ("menubar", "app"):
+        app_path = PROJ / "bin" / "MacCUA.app"
+        return subprocess.call(["open", str(app_path)])
+    if cmd == "bridge":
+        return subprocess.call(["python3", str(PROJ / "ui" / "server.py"), "--lan", *args[1:]])
+    if cmd == "agent":
+        return subprocess.call(["python3", str(PROJ / "agent" / "loop.py"), *args[1:]])
+    if cmd == "service":
+        sub = args[1] if len(args) > 1 else "status"
+        return subprocess.call(["bash", str(PROJ / "scripts" / "install-launchd.sh"), sub])
+    if cmd == "mcp-config":
+        print(json.dumps({
+            "mcpServers": {
+                "mac-cua": {
+                    "command": "python3",
+                    "args": [str(PROJ / "adapters" / "mcp-server.py")],
+                }
+            }
+        }, indent=2))
+        return 0
+    if cmd == "mcp-install":
+        print(json.dumps(install_mcp_configs(), indent=2))
+        return 0
+    if cmd == "train":
+        py = str(VENV_PY) if VENV_PY.is_file() else sys.executable
+        return subprocess.call([py, str(PROJ / "ml" / "train.py"), *args[1:]])
+    if cmd == "run-policy":
+        py = str(VENV_PY) if VENV_PY.is_file() else sys.executable
+        return subprocess.call([py, str(PROJ / "ml" / "runner.py"), *args[1:]])
+    if cmd == "start":
+        mac = MacCUA(auto_start=True)
+        print(json.dumps(mac.status(), indent=2))
+        mac.close()
+        return 0
+    if cmd == "stop":
+        mac = MacCUA(auto_start=False)
+        print(json.dumps(mac.shutdown(), indent=2))
+        return 0
+
+    with MacCUA(auto_start=True) as mac:
+        if cmd == "status":
+            print(json.dumps(mac.status(), indent=2))
+        elif cmd == "observe":
+            mode = args[1] if len(args) > 1 else "fast"
+            app = args[2] if len(args) > 2 else None
+            print(json.dumps(mac.observe(mode=mode, app=app), indent=2))
+        elif cmd == "apps":
+            print(json.dumps(mac.apps(args[1] if len(args) > 1 else None), indent=2))
+        elif cmd == "focus":
+            print(json.dumps(mac.focus(args[1], launch="--launch" in args), indent=2))
+        elif cmd == "grid":
+            preset = args[1] if len(args) > 1 else "24x14x5"
+            print(json.dumps(mac.set_grid(preset=preset), indent=2))
+        elif cmd == "display":
+            idx = int(args[1]) if len(args) > 1 else 0
+            print(json.dumps(mac.set_display(idx), indent=2))
+        elif cmd == "teach":
+            label, tgt = args[1], args[2]
+            if tgt.startswith("@") or tgt.startswith("u"):
+                print(json.dumps(mac.teach_icon(label, ref=tgt), indent=2))
+            else:
+                print(json.dumps(mac.teach_icon(label, cell=tgt), indent=2))
+        elif cmd == "icons":
+            print(json.dumps(mac.list_custom_icons(), indent=2))
+        elif cmd == "record":
+            sub = args[1] if len(args) > 1 else "status"
+            if sub == "start":
+                task = args[2] if len(args) > 2 and not args[2].startswith("--") else "demo"
+                print(json.dumps(mac.record_start(task, include_images="--images" in args, record_synthetic="--synthetic" in args), indent=2))
+            elif sub == "stop":
+                print(json.dumps(mac.record_stop(), indent=2))
+            elif sub == "list":
+                print(json.dumps(mac.record_list(), indent=2))
+            else:
+                print(json.dumps(mac.record_status(), indent=2))
+        elif cmd == "click":
+            verify = "--verify" in args
+            cargs = [a for a in args[1:] if a != "--verify"]
+            fn = mac.click_and_verify if verify else mac.click
+            if len(cargs) == 1:
+                tgt = cargs[0]
+                if tgt.startswith("@") or tgt.startswith("u"):
+                    print(json.dumps(fn(ref=tgt), indent=2))
+                else:
+                    print(json.dumps(fn(cell=tgt), indent=2))
+            else:
+                print(json.dumps(fn(x=float(cargs[0]), y=float(cargs[1])), indent=2))
+        elif cmd == "type":
+            print(json.dumps(mac.type(args[1], press_enter="--enter" in args), indent=2))
+        elif cmd == "key":
+            print(json.dumps(mac.key(args[1]), indent=2))
+        elif cmd == "bench":
+            mac.clear_cache()
+            obs1 = mac.observe(mode="fast")
+            obs2 = mac.observe(mode="fast")
+            obs3 = mac.observe(mode="tiled")
+            print(json.dumps({
+                "frame1_cold_fast": {"count": obs1["count"], "stats": obs1["stats"], "timings_ms": obs1["timings_ms"]},
+                "frame2_warm_fast": {"count": obs2["count"], "stats": obs2["stats"], "timings_ms": obs2["timings_ms"], "state_delta": obs2["state_delta"]},
+                "frame3_tiled": {"count": obs3["count"], "stats": obs3["stats"], "timings_ms": obs3["timings_ms"]},
+            }, indent=2))
+        else:
+            print(f"Unknown command: {cmd}", file=sys.stderr)
+            return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

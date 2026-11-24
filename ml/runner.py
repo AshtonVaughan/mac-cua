@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Closed-loop real-time MLX policy runner for mac-cua (15-20 FPS, hardware kill switch safe)."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import mlx.core as mx
+import numpy as np
+
+ML_DIR = Path(__file__).resolve().parent
+PROJ_DIR = ML_DIR.parent
+for p in (str(ML_DIR), str(PROJ_DIR / "sdk" / "python")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from dataset import ACTION_TYPES, DEFAULT_MODELS_DIR, encode_prev_context, normalize_grid_tensor  # noqa: E402
+from mac_cua import MacCUA, MacCUAError  # noqa: E402
+from policy import MacCUAPolicy, grid_col_to_letters  # noqa: E402
+
+
+class MacCUAPolicyRunner:
+    def __init__(self, model_dir: Path) -> None:
+        self.model_dir = Path(model_dir)
+        self.model, self.cfg = MacCUAPolicy.load_checkpoint(self.model_dir)
+        self.rows = int(self.cfg["grid_rows"])
+        self.cols = int(self.cfg["grid_cols"])
+        self.micro_sub = int(self.cfg.get("micro_sub", 5))
+        self.action_types = list(self.cfg.get("action_types", ACTION_TYPES))
+        self.key_vocab = list(self.cfg.get("key_vocab", ["<none>"]))
+        # Warm up MLX Metal shader graph once so step 0 runs in <1ms
+        _w = self.model(
+            mx.zeros((1, 768), dtype=mx.float32),
+            mx.zeros((1, self.rows, self.cols, 9), dtype=mx.float32),
+            mx.zeros((1, 10), dtype=mx.float32),
+        )
+        mx.eval(_w)
+
+    def predict(self, obs: dict[str, Any], prev_action: dict[str, Any] | None, step_frac: float) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        emb = np.asarray(obs.get("state_embedding") or np.zeros(768), dtype=np.float32)[None, :]
+        grid = normalize_grid_tensor(obs.get("grid_tensor"), rows=self.rows, cols=self.cols)[None, :, :, :]
+        pctx = encode_prev_context(prev_action, step_frac)[None, :]
+
+        out = self.model(mx.array(emb), mx.array(grid), mx.array(pctx))
+        mx.eval(out)
+
+        act_probs = np.asarray(mx.softmax(out["action_logits"][0], axis=-1))
+        cell_probs = np.asarray(mx.softmax(out["cell_logits"][0], axis=-1))
+        act_idx = int(np.argmax(act_probs))
+        cell_id = int(np.argmax(cell_probs))
+        offsets = np.asarray(out["cell_offsets"][0, cell_id])
+        key_idx = int(np.argmax(np.asarray(out["key_logits"][0])))
+        scroll_dy = int(round(float(out["scroll_dy"][0].item()) * 10.0))
+
+        r_idx, c_idx = divmod(cell_id, self.cols)
+        cell_name = f"{grid_col_to_letters(c_idx)}{r_idx + 1}"
+        dx, dy = float(np.clip(offsets[0], 0.0, 1.0)), float(np.clip(offsets[1], 0.0, 1.0))
+        atype = self.action_types[act_idx] if act_idx < len(self.action_types) else "click"
+        key_tok = self.key_vocab[key_idx] if key_idx < len(self.key_vocab) else "<none>"
+
+        infer_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        return {
+            "type": atype,
+            "action_conf": round(float(act_probs[act_idx]), 3),
+            "cell": cell_name,
+            "cell_id": cell_id,
+            "cell_conf": round(float(cell_probs[cell_id]), 3),
+            "cell_dx": round(dx, 4),
+            "cell_dy": round(dy, 4),
+            "norm_x": round((c_idx + dx) / self.cols, 4),
+            "norm_y": round((r_idx + dy) / self.rows, 4),
+            "key": key_tok,
+            "scroll_dy": scroll_dy if scroll_dy != 0 else -3,
+            "mlx_infer_ms": infer_ms,
+        }
+
+    def run(
+        self,
+        *,
+        max_steps: int = 20,
+        max_fps: float = 10.0,
+        dry_run: bool = True,
+        min_conf: float = 0.25,
+        status_file: Path | None = None,
+    ) -> dict[str, Any]:
+        min_interval = 1.0 / max(0.5, max_fps)
+        trace: list[dict[str, Any]] = []
+        stop_reason = "max_steps"
+
+        def write_status(running: bool, reason: str = "") -> None:
+            if status_file is not None:
+                status_file.parent.mkdir(parents=True, exist_ok=True)
+                status_file.write_text(json.dumps({
+                    "running": running,
+                    "model": self.model_dir.name,
+                    "dry_run": dry_run,
+                    "steps_completed": len(trace),
+                    "max_steps": max_steps,
+                    "stop_reason": reason,
+                    "trace": trace[-20:],
+                }), encoding="utf-8")
+
+        write_status(True)
+        prev_action: dict[str, Any] | None = None
+        with MacCUA(auto_start=True) as mac:
+            for step in range(max_steps):
+                t_loop = time.perf_counter()
+                # Check hardware kill switch before every single step
+                ks = mac.status().get("kill_switch") or {}
+                if ks.get("tripped"):
+                    stop_reason = f"kill_switch: {ks.get('reason', '')}"
+                    break
+
+                obs = mac.observe(
+                    mode="fast",
+                    grid_cols=self.cols,
+                    grid_rows=self.rows,
+                    micro_sub=self.micro_sub,
+                    classify_icons=False,
+                    include_embeddings=True,
+                    include_grid_tensor=True,
+                )
+                pred = self.predict(obs, prev_action, step / max(1, max_steps))
+                obs_ms = obs.get("timings_ms", {}).get("total", 0)
+                exec_res: Any = {"dry_run": True}
+
+                if pred["type"] == "done":
+                    stop_reason = "policy_done"
+                    trace.append({"step": step, "obs_ms": obs_ms, **pred, "exec": {"done": True}})
+                    write_status(True)
+                    break
+
+                if not dry_run and pred["action_conf"] >= min_conf:
+                    try:
+                        t = pred["type"]
+                        if t == "click":
+                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], use_ax=False)
+                        elif t == "right_click":
+                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], button="right", use_ax=False)
+                        elif t == "double_click":
+                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], clicks=2, use_ax=False)
+                        elif t == "scroll":
+                            exec_res = mac.scroll(dy=pred["scroll_dy"])
+                        elif t == "key" and pred["key"] != "<none>":
+                            exec_res = mac.key(pred["key"])
+                    except MacCUAError as exc:
+                        stop_reason = f"actuation_error: {exc}"
+                        trace.append({"step": step, "obs_ms": obs_ms, **pred, "error": str(exc)})
+                        break
+
+                trace.append({"step": step, "obs_ms": obs_ms, **pred, "exec": exec_res})
+                prev_action = pred
+                write_status(True)
+
+                elapsed = time.perf_counter() - t_loop
+                if elapsed < min_interval:
+                    time.sleep(min_interval - elapsed)
+
+        write_status(False, stop_reason)
+        return {
+            "ok": True,
+            "model": self.model_dir.name,
+            "dry_run": dry_run,
+            "steps": len(trace),
+            "stop_reason": stop_reason,
+            "avg_obs_ms": round(float(np.mean([x["obs_ms"] for x in trace])), 1) if trace else 0.0,
+            "avg_mlx_ms": round(float(np.mean([x["mlx_infer_ms"] for x in trace])), 3) if trace else 0.0,
+            "trace": trace,
+        }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Run a trained mac-cua MLX Policy")
+    ap.add_argument("--model", required=True, help="Model name under ~/.mac-cua/models or full path")
+    ap.add_argument("--max-steps", type=int, default=15)
+    ap.add_argument("--fps", type=float, default=10.0)
+    ap.add_argument("--live", action="store_true", help="Actually execute clicks/keys (default is safe dry-run)")
+    ap.add_argument("--status-file", default=None)
+    args = ap.parse_args()
+
+    mdir = Path(args.model)
+    if not mdir.is_dir():
+        mdir = DEFAULT_MODELS_DIR / args.model
+    if not (mdir / "config.json").is_file():
+        print(json.dumps({"ok": False, "error": f"Model not found: {mdir}"}))
+        return 1
+
+    runner = MacCUAPolicyRunner(mdir)
+    res = runner.run(
+        max_steps=args.max_steps,
+        max_fps=args.fps,
+        dry_run=not args.live,
+        status_file=Path(args.status_file) if args.status_file else None,
+    )
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
