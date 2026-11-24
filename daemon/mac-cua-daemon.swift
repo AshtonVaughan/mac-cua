@@ -3654,7 +3654,7 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             }
             // Never sleep past the deadline — a late-matching condition must
             // not report met after timeout_ms has elapsed.
-            usleep(UInt32(min(pollMs, remainMs) * 1000))
+            usleep(UInt32(min(Double(pollMs), remainMs) * 1000))
         }
 
     case "batch":
