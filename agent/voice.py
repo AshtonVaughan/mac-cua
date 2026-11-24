@@ -142,20 +142,29 @@ class VoiceAssistant:
             return None
         return np.concatenate(frames).reshape(-1)
 
-    def _record_auto(self) -> np.ndarray | None:
-        """Energy-VAD: arm on speech, stop on ~0.9s of silence."""
+    def _record_auto(self, *, quick: bool = False) -> np.ndarray | None:
+        """Energy-VAD: arm on speech, stop on ~0.9s of silence.
+
+        quick=True skips the ~0.5s noise-floor calibration and reuses the
+        threshold from the previous capture — needed when the reply can start
+        immediately (a confirmation "yes" would otherwise be eaten by the
+        calibration window).
+        """
         import sounddevice as sd
 
         block_n = 480  # 30 ms
         try:
             with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
-                # Measure ambient noise (~0.5s) to set the speech threshold.
-                floor_samples: list[float] = []
-                for _ in range(16):
-                    block, _ = stream.read(block_n)
-                    floor_samples.append(float(np.sqrt(np.mean(block * block))))
-                floor = float(np.mean(floor_samples)) if floor_samples else 0.0
-                thresh = max(floor * 3.5, 0.006)
+                thresh = getattr(self, "_vad_thresh", None)
+                if not quick or thresh is None:
+                    # Measure ambient noise (~0.5s) to set the speech threshold.
+                    floor_samples: list[float] = []
+                    for _ in range(16):
+                        block, _ = stream.read(block_n)
+                        floor_samples.append(float(np.sqrt(np.mean(block * block))))
+                    floor = float(np.mean(floor_samples)) if floor_samples else 0.0
+                    thresh = max(floor * 3.5, 0.006)
+                self._vad_thresh = thresh
 
                 frames: list[np.ndarray] = []
                 # Pre-roll: the blocks examined while arming are already speech
@@ -241,7 +250,7 @@ class VoiceAssistant:
     def _confirm_goal(self, goal: str) -> bool:
         """Ask for a spoken yes before running a hands-free task."""
         self.say(f'Should I run: {goal}? Say "yes" to confirm.')
-        audio = self._record_auto()
+        audio = self._record_auto(quick=True)
         if audio is None or audio.size == 0:
             print("[voice] (no confirmation heard)", flush=True)
             return False
