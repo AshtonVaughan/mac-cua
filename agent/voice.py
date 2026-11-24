@@ -41,8 +41,8 @@ class MicUnavailable(Exception):
 
 _YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "affirmative"}
 _YES_PHRASES = ("go ahead", "do it", "run it", "go for it", "sounds good", "looks good")
-# A negative anywhere in the reply wins over any affirmative word — "no,
-# please stop" must never confirm.
+# Strong refusals for the offline fallback ("stop" is deliberately absent —
+# it appears inside approved tasks like "stop the music").
 _NO_STRONG = {"no", "nope", "nah", "cancel", "never", "negative", "don't", "dont", "not"}
 
 
@@ -259,6 +259,7 @@ class VoiceAssistant:
             return False
         print(f"\033[93m[you]\033[0m {resp}", flush=True)
         words = {w.strip(".,!?;:") for w in resp.split()}
+        first = resp.split()[0].strip(".,!?;:") if resp.split() else ""
         yes_cue = bool(words & _YES_WORDS) or any(p in resp for p in _YES_PHRASES)
         # Approval requires BOTH an explicit affirmative cue in the transcript
         # AND the model's agreement: prose like "the assistant will approve"
@@ -275,15 +276,17 @@ class VoiceAssistant:
                               '"yes, stop the music" is an approval). '
                               'Reply with STRICTLY ONE JSON object: {"approve": true} or {"approve": false}')
             start = raw.find("{")
-            obj, _ = json.JSONDecoder().raw_decode(raw, start) if start >= 0 else ({}, 0)
+            if start < 0:
+                raise ValueError("empty verdict")
+            obj, _ = json.JSONDecoder().raw_decode(raw, start)
             llm_ok = bool(isinstance(obj, dict) and obj.get("approve") is True)
-            return llm_ok and yes_cue
         except Exception:
-            # LLM unreachable → conservative keyword verdict on the first word.
-            first = resp.split()[0].strip(".,!?;:") if resp.split() else ""
+            # No usable model verdict → strict first-word rule with a
+            # strong-refusal veto, declining anything ambiguous.
             if words & _NO_STRONG:
                 return False
             return first in _YES_WORDS or any(resp.startswith(p) for p in _YES_PHRASES)
+        return llm_ok and yes_cue
 
     def run_task(self, goal: str) -> dict[str, Any]:
         record_dir = None
