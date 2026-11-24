@@ -497,11 +497,12 @@ def run_agent_task(
     if provider == "auto" and not mock_plan:
         disc = discover_providers()
         provider = disc["recommended"]
-        if not model:
-            pinfo = next((p for p in disc["providers"] if p["id"] == provider), None)
-            model = pinfo["default_model"] if pinfo else "google/gemini-2.5-flash"
     if not model:
-        model = "google/gemini-2.5-flash"
+        try:
+            pinfo = next((p for p in discover_providers()["providers"] if p["id"] == provider), None)
+            model = str(pinfo["default_model"]) if pinfo else "google/gemini-2.5-flash"
+        except Exception:
+            model = "google/gemini-2.5-flash"
 
     trace: list[dict[str, Any]] = []
     history_msgs: list[dict[str, str]] = []
