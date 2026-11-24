@@ -602,14 +602,14 @@ def run_agent_task(
     provider: str = "auto",
     model: str | None = None,
     mode: str = "fast",
-    max_steps: int = 25,
+    max_steps: int = 50,
     vision: bool = False,
     base_url: str | None = None,
     api_key: str | None = None,
     status_file: Path | None = None,
     trace_file: Path | None = None,
     record_dir: Path | None = None,
-    time_budget_s: float = 300.0,
+    time_budget_s: float = 900.0,
     mock_plan: list[dict[str, Any]] | None = None,
     verify_done: bool = True,
     reflect: bool = True,
@@ -797,7 +797,9 @@ def run_agent_task(
                 img_b64 = base64.b64encode(shot_path.read_bytes()).decode("ascii")
 
             scene_txt = format_scene_graph(obs)
-            user_msg = f"Goal: {goal}\nStep {step + 1}/{max_steps}"
+            budget_txt = (f", {max(0, int(deadline - time.time()))}s left"
+                          if deadline is not None else "")
+            user_msg = f"Goal: {goal}\nStep {step + 1}/{max_steps}{budget_txt}"
             if plan:
                 user_msg += f"\nCurrent plan: {json.dumps(plan)}"
 
@@ -899,6 +901,11 @@ def run_agent_task(
                 break
             if stop_req["requested"]:
                 stop_reason = "interrupted"
+                break
+            # rpc_retry's backoff may have consumed the last of the budget —
+            # never dispatch a desktop action past the deadline.
+            if deadline is not None and time.time() > deadline:
+                stop_reason = "timeout"
                 break
 
             atype = str(act.get("action") or "").lower()
@@ -1133,14 +1140,14 @@ def main() -> int:
     ap.add_argument("--provider", default="auto", choices=["auto", "deepseek", "gemini", "anthropic", "openrouter", "openai", "ollama"])
     ap.add_argument("--model", default=None)
     ap.add_argument("--mode", default="fast", choices=["fast", "tiled", "accurate"])
-    ap.add_argument("--max-steps", type=int, default=25)
+    ap.add_argument("--max-steps", type=int, default=50)
     ap.add_argument("--vision", action="store_true", help="Attach live PNG screenshot to LLM requests")
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--status-file", default=None)
     ap.add_argument("--trace-file", default=None, help="Persist the full result incl. every step's trace to this JSON path")
     ap.add_argument("--record-dir", default=None, help="Record the run as a Shadow Recorder episode (steps.jsonl + meta.json) for MLX training")
     ap.add_argument("--record", action="store_true", help="Auto-record into ~/.mac-cua/datasets/<ts>-<slug> so every pilot run feeds the default training corpus")
-    ap.add_argument("--timeout", type=float, default=300.0, help="Wall-clock budget in seconds (0 = unlimited)")
+    ap.add_argument("--timeout", type=float, default=900.0, help="Wall-clock budget in seconds (0 = unlimited)")
     ap.add_argument("--no-verify", action="store_true", help="Accept 'done' without independent completion verification")
     ap.add_argument("--no-reflect", action="store_true", help="Disable LLM coach calls when the loop gets stuck")
     args = ap.parse_args()
