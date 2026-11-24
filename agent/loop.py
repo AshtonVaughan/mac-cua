@@ -947,6 +947,7 @@ def run_agent_task(
                                     raise
                                 raw_v = llm(v_msg, system_prompt=VERIFIER_PROMPT)  # text-only models: retry without screenshot
                             verdict = extract_json_action(raw_v)
+                            verifier_errors = 0  # a returned verdict clears the infra-error streak
                             if verdict.get("complete") is True:
                                 summary = str(act.get("summary") or thought or "Task complete.")
                                 stop_reason = "done_verified"
