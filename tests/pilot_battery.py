@@ -17,6 +17,7 @@ and a quiescent desktop (no other app stealing focus).
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import random
@@ -285,19 +286,43 @@ def main() -> int:
     only = set((os.environ.get("MAC_CUA_BATTERY_TASKS") or "").split(",")) - {""}
     tasks = [t for t in TASKS if not only or t["id"] in only]
 
-    # Pin down input-text mutation: TextEdit autocapitalizes and substitutes
-    # text as the agent types, silently changing what lands in the document.
-    for domain, key in (
-        ("com.apple.TextEdit", "CheckSpellingWhileTyping"),
-        ("com.apple.TextEdit", "CorrectSpellingAutomatically"),
-        ("com.apple.TextEdit", "SmartQuotes"),
-        ("com.apple.TextEdit", "SmartDashes"),
-        ("com.apple.TextEdit", "TextReplacement"),
-        ("NSGlobalDomain", "NSAutomaticCapitalizationEnabled"),
-        ("NSGlobalDomain", "NSAutomaticSpellingCorrectionEnabled"),
-    ):
-        subprocess.run(["defaults", "write", domain, key, "-bool", "false"],
-                       capture_output=True)
+    # Pin down input-text mutation — TextEdit/macOS autocapitalizes and
+    # substitutes text as the agent types ('alpha' -> 'Alpha'). Only touch
+    # the user's prefs when a text-entry task is selected, and restore them
+    # on exit so a Calculator-only run changes nothing permanently.
+    text_tasks = any(
+        t["id"].startswith(("textedit", "notes", "cross_app", "reminders"))
+        for t in tasks
+    )
+    if text_tasks:
+        typing_keys = [
+            ("com.apple.TextEdit", "CheckSpellingWhileTyping"),
+            ("com.apple.TextEdit", "CorrectSpellingAutomatically"),
+            ("com.apple.TextEdit", "SmartQuotes"),
+            ("com.apple.TextEdit", "SmartDashes"),
+            ("com.apple.TextEdit", "TextReplacement"),
+            ("NSGlobalDomain", "NSAutomaticCapitalizationEnabled"),
+            ("NSGlobalDomain", "NSAutomaticSpellingCorrectionEnabled"),
+        ]
+        saved_typing = []
+        for domain, key in typing_keys:
+            cur = subprocess.run(["defaults", "read", domain, key],
+                                 capture_output=True, text=True)
+            saved_typing.append((domain, key,
+                                 cur.stdout.strip() if cur.returncode == 0 else None))
+            subprocess.run(["defaults", "write", domain, key, "-bool", "false"],
+                           capture_output=True)
+
+        def _restore_typing():
+            for domain, key, prev in saved_typing:
+                if prev is None:
+                    subprocess.run(["defaults", "delete", domain, key],
+                                   capture_output=True)
+                else:
+                    subprocess.run(["defaults", "write", domain, key, prev],
+                                   capture_output=True)
+
+        atexit.register(_restore_typing)
 
     results = []
     for t in tasks:
