@@ -134,7 +134,9 @@ def result_indicates_change(res: Any) -> bool:
     d = res.get("delta")
     if isinstance(d, (int, float)) and d >= 0.01:
         return True
-    if res.get("focused") or res.get("launched"):
+    # 'launched' only means a launch was attempted (stays true on failure);
+    # 'focused' is the real outcome.
+    if res.get("focused"):
         return True
     rs = res.get("results")
     if isinstance(rs, list):
