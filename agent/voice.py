@@ -202,8 +202,12 @@ class VoiceAssistant:
         except Exception as e:
             return {"mode": "chat", "answer": f"I couldn't reach the language model: {e}"}
         try:
+            # raw_decode stops at the first complete object: trailing prose,
+            # markdown fences, or a second object can't poison the parse.
             start = raw.find("{")
-            obj = json.loads(raw[start:]) if start >= 0 else {}
+            obj, _ = json.JSONDecoder().raw_decode(raw, start) if start >= 0 else ({}, 0)
+            if not isinstance(obj, dict):
+                obj = {}
         except Exception:
             obj = {}
         mode = str(obj.get("mode") or "").lower()
