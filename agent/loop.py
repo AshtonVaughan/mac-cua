@@ -573,7 +573,8 @@ def run_agent_task(
     write_status(True)
     pending_zoom: str | None = None
 
-    deadline = time.time() + time_budget_s if time_budget_s and time_budget_s > 0 else None
+    t_start = time.time()
+    deadline = t_start + time_budget_s if time_budget_s and time_budget_s > 0 else None
 
     with MacCUA(auto_start=True) as mac:
         for step in range(max_steps):
@@ -856,6 +857,12 @@ def run_agent_task(
         "summary": summary,
         "plan": plan,
         "steps": len(trace),
+        "elapsed_s": round(time.time() - t_start, 2),
+        "diagnostics": {
+            "stuck_events": stuck_events,
+            "verify_rejections": verify_rejections,
+            "reflections": reflections,
+        },
         "trace": trace,
     }
     if trace_file is not None:
