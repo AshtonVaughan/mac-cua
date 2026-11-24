@@ -1758,8 +1758,10 @@ final class ANEFuseEngine: @unchecked Sendable {
         )
         customIcons.append(proto)
         try saveCustomIcons()
+        observeLock.lock()
         cropCache.removeAll(keepingCapacity: true)
         tileCache.removeAll(keepingCapacity: true)
+        observeLock.unlock()
         return [
             "ok": true,
             "id": id,
@@ -1787,8 +1789,10 @@ final class ANEFuseEngine: @unchecked Sendable {
             throw NSError(domain: "MacCUA", code: 400, userInfo: [NSLocalizedDescriptionKey: "delete_custom_icon requires 'id' or 'label'"])
         }
         try saveCustomIcons()
+        observeLock.lock()
         cropCache.removeAll(keepingCapacity: true)
         tileCache.removeAll(keepingCapacity: true)
+        observeLock.unlock()
         return ["ok": true, "removed": before - customIcons.count, "remaining": customIcons.count]
     }
 
@@ -3105,7 +3109,9 @@ func genericVerify(before: (emb: [Float], localPatch: [UInt8])?, baselineAx: Int
     let settleMs = max(60, min(2500, (params["settle_ms"] as? Int) ?? 220))
     let expectDelta = (params["expect_delta"] as? Double) ?? 0.004
     let (d, axc, emb1) = pollStateDelta(baseline: b, baselineAxEvents: baselineAx, around: pt, settleMs: settleMs, expectDelta: expectDelta, engine: engine)
-    if let e = emb1 { engine.lastStateEmb = e }
+    if let e = emb1 {
+        engine.observeLock.lock(); engine.lastStateEmb = e; engine.observeLock.unlock()
+    }
     return ["verified": d >= expectDelta || (axc && expectDelta <= 0.1), "delta": round(d * 10000) / 10000, "ax_changed": axc]
 }
 
@@ -3177,8 +3183,10 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
     case "set_display":
         let idx = max(0, (params["display_index"] as? Int) ?? (params["index"] as? Int) ?? 0)
         engine.screenStream.start(displayIndex: idx)
+        engine.observeLock.lock()
         engine.tileCache.removeAll()
         engine.lastStateEmb = nil
+        engine.observeLock.unlock()
         return ["ok": true, "display_index": idx, "scstream": engine.screenStream.stats]
 
     case "record_start":
@@ -3320,7 +3328,9 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         let axBefore = engine.axTracker.pushEventCount
         let attempt1 = performRawClick(pt: pt, ent: ent, params: params, engine: engine)
         let (delta1, ax1, emb1) = pollStateDelta(baseline: beforeSnap, baselineAxEvents: axBefore, around: pt, settleMs: settleMs, expectDelta: expectDelta, engine: engine)
-        if let e1 = emb1 { engine.lastStateEmb = e1 }
+        if let e1 = emb1 {
+            engine.observeLock.lock(); engine.lastStateEmb = e1; engine.observeLock.unlock()
+        }
         let verified1 = (delta1 >= expectDelta) || (ax1 && expectDelta <= 0.1)
         if verified1 || !retryMicroZoom {
             return [
@@ -3418,7 +3428,9 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         // the same baseline region (a re-centered crop would diff against different
         // pixels and falsely verify).
         let (delta2, ax2, emb2) = pollStateDelta(baseline: beforeSnap, baselineAxEvents: axBefore, around: pt, settleMs: settleMs, expectDelta: expectDelta, engine: engine)
-        if let e2 = emb2 { engine.lastStateEmb = e2 }
+        if let e2 = emb2 {
+            engine.observeLock.lock(); engine.lastStateEmb = e2; engine.observeLock.unlock()
+        }
         let verified2 = (delta2 >= expectDelta) || (ax2 && expectDelta <= 0.1)
         return [
             "ok": true,
@@ -3721,12 +3733,17 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         let minDelta = (params["min_delta"] as? Double) ?? 0.015
         let t0 = nowMs()
         let baseline: [Float]
+        engine.observeLock.lock()
         if let prev = engine.lastStateEmb {
             baseline = prev
+            engine.observeLock.unlock()
         } else {
+            engine.observeLock.unlock()
             let cap = try captureScreenSCK(appQuery: params["app"] as? String, maxPixelWidth: 1280)
             baseline = try engine.embedSigLIP(cap.image)
+            engine.observeLock.lock()
             engine.lastStateEmb = baseline
+            engine.observeLock.unlock()
         }
         let waitEpoch = engine.currentCancelEpoch()
         while nowMs() - t0 < timeoutMs {
@@ -3908,9 +3925,14 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         return ["ok": allOk, "completed": results.count, "results": results]
 
     case "clear_cache":
+        // Runs on the actuation lane while observe() iterates these on the
+        // perception lane — serialize with observeLock or a mid-iteration
+        // removeAll() can crash the daemon.
+        engine.observeLock.lock()
         engine.cropCache.removeAll()
         engine.tileCache.removeAll()
         engine.lastStateEmb = nil
+        engine.observeLock.unlock()
         return ["ok": true]
 
     default:
