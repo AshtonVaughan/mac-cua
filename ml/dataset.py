@@ -112,7 +112,9 @@ def discover_episodes(
     )
     for entry in entries:
         steps_file = entry / "steps.jsonl"
-        if wanted and entry.name not in wanted:
+        if wanted and entry.name not in wanted and str(entry.relative_to(datasets_dir)) not in wanted:
+            # Leaf names collide across groups — a group-qualified selection
+            # ('battery_round2/calc_simple-123') picks exactly one.
             continue
         if not include_failed:
             # Pilot-recorded episodes mark meta.ok — a failed run's trajectory
