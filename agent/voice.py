@@ -50,6 +50,9 @@ _NO_STRONG = {"no", "nope", "nah", "cancel", "never", "negative", "don't", "dont
 # Offline-only veto adds "stop": with no model available we can't tell
 # "yes, stop the music" from "okay, please stop", so we decline either way.
 _NO_WORDS = _NO_STRONG | {"stop"}
+# Deferrals are not approvals: "let's do that later" must not run the task.
+_DEFER_WORDS = {"later", "afterwards", "maybe", "wait"}
+_DEFER_PHRASES = ("not now", "in a bit", "hold on", "some other time", "another time")
 
 
 ROUTER_PROMPT = """You are the front-door router for a voice assistant that can both chat and operate this Mac.
@@ -287,9 +290,9 @@ class VoiceAssistant:
             obj, _ = json.JSONDecoder().raw_decode(raw, start)
             llm_ok = bool(isinstance(obj, dict) and obj.get("approve") is True)
         except Exception:
-            # No usable model verdict → strictest rule: any refusal word
-            # (including "stop") declines, and approval needs a leading yes.
-            if words & _NO_WORDS:
+            # No usable model verdict → strictest rule: refusals, deferrals
+            # and anything ambiguous decline; approval needs a leading yes.
+            if words & (_NO_WORDS | _DEFER_WORDS) or any(p in resp for p in _DEFER_PHRASES):
                 return False
             return first in _YES_WORDS or any(resp.startswith(p) for p in _YES_PHRASES)
         return llm_ok and yes_cue
