@@ -624,8 +624,10 @@ def _to_dataset_actions(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
         def off(v: Any) -> float:
             # resolvePoint reads offsets via `as? NSNumber`: anything that is
             # not a JSON number (e.g. the string "25%") falls back to the
-            # midpoint there, so the label must do the same.
-            if not isinstance(v, (int, float)) or isinstance(v, bool):
+            # midpoint there, so the label must do the same. JSON booleans
+            # bridge to NSNumber, and Python bool is an int subclass, so
+            # isinstance(v, (int, float)) already handles both sides the same.
+            if not isinstance(v, (int, float)):
                 return 0.5
             return min(1.0, max(0.0, float(v)))
 
