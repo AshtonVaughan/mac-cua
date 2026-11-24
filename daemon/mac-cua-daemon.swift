@@ -1469,6 +1469,8 @@ final class ANEFuseEngine: @unchecked Sendable {
     // observe resolves to 410 instead of clicking a ghost.
     var refSeenFrame: [String: Int] = [:]
     var refCacheFullFrame: Int = 0
+    // Snapshot of the last full observe's ref->rect map for frame diffs.
+    var prevElemRects: [String: CGRect] = [:]
     var frameSeq: Int = 0
     var lastFrameMs: Double = 0
     let startTime = Date()
@@ -2564,10 +2566,12 @@ final class ANEFuseEngine: @unchecked Sendable {
         // Only a full-coverage observe may expire unseen refs: an app/window-
         // scoped, cell-zoomed, or single-pass (ax_only/ocr_only) scan doesn't
         // prove an element outside its coverage actually vanished.
-        if (appQuery ?? "").isEmpty && windowId == nil && (zoomCell ?? "").isEmpty
-            && mode != "ax_only" && mode != "ocr_only" {
+        let fullCoverage = (appQuery ?? "").isEmpty && windowId == nil && (zoomCell ?? "").isEmpty
+            && mode != "ax_only" && mode != "ocr_only"
+        if fullCoverage {
             refCacheFullFrame = frameSeq
         }
+        var curElemRects: [String: CGRect] = [:]
         var elemDicts: [[String: Any]] = []
         elemDicts.reserveCapacity(fused.count)
         let activeCols = activeZoomCell != nil ? effMicro : effCols
@@ -2599,6 +2603,7 @@ final class ANEFuseEngine: @unchecked Sendable {
             refLock.lock()
             refCache[fused[i].ref] = fused[i]
             refSeenFrame[fused[i].ref] = frameSeq
+            curElemRects[fused[i].ref] = fused[i].screenRect
             refLock.unlock()
             elemDicts.append(fused[i].toDict(includeEmbedding: includeEmbeddings))
 
@@ -2682,6 +2687,33 @@ final class ANEFuseEngine: @unchecked Sendable {
                 "total": round(tTotal * 10) / 10,
             ],
         ]
+        // Frame diff: refs added/removed/moved since the last full observe —
+        // agents can react to deltas instead of diffing whole scene graphs.
+        // Only full-coverage frames diff: a scoped scan would falsely report
+        // every off-scope element as removed.
+        if fullCoverage {
+            refLock.lock()
+            var added: [String] = []
+            var removed: [String] = []
+            var moved: [[String: Any]] = []
+            for (ref, r) in curElemRects {
+                if let prev = prevElemRects[ref] {
+                    if abs(prev.origin.x - r.origin.x) > 4 || abs(prev.origin.y - r.origin.y) > 4 {
+                        moved.append(["ref": ref,
+                                      "from": [Int(prev.origin.x), Int(prev.origin.y)],
+                                      "to": [Int(r.origin.x), Int(r.origin.y)]])
+                    }
+                } else {
+                    added.append(ref)
+                }
+            }
+            for ref in prevElemRects.keys where curElemRects[ref] == nil {
+                removed.append(ref)
+            }
+            prevElemRects = curElemRects
+            refLock.unlock()
+            resp["diff"] = ["added": added, "removed": removed, "moved": moved]
+        }
         if let se = stateEmbOut { resp["state_embedding"] = se }
         if includeGridTensor {
             resp["grid_tensor_shape"] = [activeRows, activeCols, 9]
