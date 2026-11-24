@@ -4,19 +4,22 @@ High-speed, local-first macOS perception, actuation, cloud agent, and MLX policy
 
 ---
 
-## Verified Apple M6 Benchmarks (4K `3840×2160`)
+## Verified Benchmarks (Apple M6 VM, 1600×1200, `tests/benchmark_suite.py`)
 
 | Metric | Result | Notes |
 | :--- | :--- | :--- |
-| **`fast` mode (warm Metal GPU)** | **`32.3 ms`** p50 (**31.0 FPS**) | `1.7 ms` Metal `CIContext` capture + `0 ms` `AXObserver` cache |
-| **`fast` + ML (`768-d` + `14×24×9`)** | **`33.2 ms`** p50 (**30.1 FPS**) | Full state embeddings + spatial grid tensor |
-| **`tiled` 4K (warm dirty-grid)** | **`50.1 ms`** p50 (**20.0 FPS**) | `0.0 ms` zero-copy `SCStream`, `.accurate` OCR on dirty tiles |
-| **Cell `5×5` Micro-Zoom (`M7`)** | **`17.5 ms`** p50 (**57.1 FPS**) | Native 4K crop (`16×15.4 pt` precision on `1920×1080`) |
-| **`ax_only` (warm `AXObserver`)** | **`0.3 ms`** p50 (**3,338 FPS**) | Push-invalidated Accessibility cache |
-| **118-Class Icon Grounding** | **`99.5%` Top-1 / `100%` Neg Rej** | 106 Light+Dark SF Symbols + 12 negative classes + live `teach_icon` (`~7 ms`) |
-| **IPC & Actuation** | **`0.02 ms` IPC · `1.46 ms` AXPress** | `0.04 ms` cursor move, `158 chars/sec` hardware keycodes |
-| **Custom MLX Policy Inference** | **`0.27–0.46 ms`** (M6 GPU) | CoordConv + FiLM + Bilinear Spatial Pointer + continuous `(dx, dy)` |
-| **100-Frame 4-Client Endurance** | **100/100 · `0` errors · `~197 MB` RSS** | `+24 MB` steady-state delta, zero `SCStream` starvation |
+| **`ax_only` (warm `AXObserver`)** | **`0.7 ms`** p50 (**1,390 FPS**) | Push-invalidated Accessibility cache, no capture |
+| **`fast` mode (warm cache)** | **`117 ms`** p50 (**8.6 FPS**) | `~25 ms` SCK capture + `58 ms` detect/OCR/classify parallel wall |
+| **`fast` (cold full pipeline)** | **`847 ms`** p50 | First-call SigLIP classification of all icons |
+| **`fast` + ML (`768-d` + `14×24×9`)** | **`130 ms`** p50 | Full state embeddings + spatial grid tensor |
+| **`tiled` 4K (warm dirty-grid)** | **`69 ms`** p50 (**14.6 FPS**) | `.accurate` OCR on dirty tiles only |
+| **Cell `5×5` Micro-Zoom** | **`149 ms`** p50 | Zoomed crop, detect+OCR on one cell |
+| **118-Class Icon Grounding** | **`98.6%` Top-1 / `100%` Neg Rej** | 212 positives, 12 negatives, live `teach_icon` |
+| **IPC & Actuation** | **`0.06 ms` IPC · `5.4 ms` AXPress** | `48 ms` CGEvent click, `136 chars/sec` keycodes |
+| **Custom MLX Policy Inference** | **`0.93 ms`** p50 | Live rollout ≈8.5 closed-loop FPS |
+| **100-Frame 4-Client Endurance** | **100/100 · `0` errors** | `+7 MB` RSS delta across 100 mixed-mode observes |
+
+> On bare-metal Macs with Metal-backed `SCStream` frame delivery, the warm `fast` path drops well under ~60 ms; the numbers above include ~25 ms one-shot capture since a paravirtualized display delivers frames slowly. The daemon treats frames older than 600 ms as stale and recaptures, so observations always reflect the real screen.
 
 ---
 
@@ -34,20 +37,23 @@ High-speed, local-first macOS perception, actuation, cloud agent, and MLX policy
 
 ## Build & Install
 
+Requirements: macOS 15+ on Apple Silicon, Xcode Command Line Tools (`swiftc`, `xcrun coremlcompiler`), Python ≥ 3.10. Grant `bin/mac-cua-daemon` **Accessibility** and **Screen Recording** in System Settings → Privacy & Security.
+
 ```bash
 # 1. Compile the Swift daemon and Liquid Glass menu bar app
-chmod +x scripts/build.sh
+chmod +x scripts/build.sh scripts/setup_models.sh
 ./scripts/build.sh
 
-# 2. Install the Python SDK (editable) & put `mac-cua` on PATH
-pip install -e .
-ln -sf "$(pwd)/bin/mac-cua" ~/.local/bin/mac-cua
+# 2. Download OmniParser-v2.0 + SigLIP2 weights and build the CoreML bundles
+#    (creates .venv-models/, writes models/*.mlmodelc)
+./scripts/setup_models.sh
+#    Without models the daemon still runs with AX + Vision OCR only;
+#    `status` reports models_loaded / models_missing. Custom dir:
+#    MAC_CUA_MODELS_DIR=/path/to/models
 
-# 3. (Optional) Place or symlink compiled CoreML bundles into models/:
-#    models/OmniParserDetector.mlmodelc
-#    models/SigLIP2Image.mlmodelc
-#    models/SigLIP2Text.mlmodelc
-#    (or point MAC_CUA_MODELS_DIR=/path/to/models)
+# 3. Install the Python SDK (editable) & put `mac-cua` on PATH
+python3 -m venv .venv && .venv/bin/pip install -e .[ml]
+ln -sf "$(pwd)/bin/mac-cua" ~/.local/bin/mac-cua
 ```
 
 ---
@@ -124,7 +130,8 @@ mac-cua run-policy --model my_policy --max-steps 20 --live    # Live closed-loop
 
 ## Test Suites
 ```bash
-python3 tests/test_all.py          # Core daemon, Python/Node SDKs, 18-tool MCP, live Calculator
-python3 tests/gauntlet_test.py     # 7-stage adversarial stress gauntlet (zero-AX canvas, endurance, MLX, WS)
-python3 tests/benchmark_suite.py   # Full M6 statistical latency, accuracy & memory benchmark
+.venv/bin/python tests/test_all.py         # Core daemon, Python/Node SDKs, 18-tool MCP, live Calculator
+.venv/bin/python tests/gauntlet_test.py    # 7-stage adversarial gauntlet (zero-AX canvas, endurance, MLX, WS, live cloud agent)
+.venv/bin/python tests/benchmark_suite.py  # Statistical latency, accuracy & memory benchmark
 ```
+Gauntlet stage 4 runs the live agent loop; export `DEEPSEEK_API_KEY` (or `GEMINI_API_KEY`/`ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) first — it degrades gracefully without a key.

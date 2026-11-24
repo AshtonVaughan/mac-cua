@@ -31,7 +31,7 @@ def main() -> int:
 
         # Cold vs Warm ANE-Fuse observation
         mac.clear_cache()
-        obs1 = mac.observe(mode="fast")
+        obs1 = mac.observe(mode="fast", grid_preset="24x14x5")
         obs2 = mac.observe(mode="fast")
         obs_acc = mac.observe(mode="accurate")
         obs_ml = mac.observe(mode="fast", include_embeddings=True, include_grid_tensor=True)
@@ -45,7 +45,12 @@ def main() -> int:
         obs_32 = mac.observe(mode="ax_only", grid_preset="32x18x4", include_grid_tensor=True)
         assert obs_32["grid"]["range"] == "A1..AF18" and obs_32["grid_tensor_shape"] == [18, 32, 9], obs_32["grid"]
         mv_af = mac.move(cell="AF18.16")
-        assert mv_af["ok"] and mv_af["x"] > 1850 and mv_af["y"] > 1050, mv_af
+        # AF18.16 = last macro cell (col 32, row 18), micro cell 16 = row4/col4 of the 4x4 micro grid.
+        # Verify exact grid math relative to the live display bounds rather than a fixed resolution.
+        bw, bh = obs_32["bounds"]["w"], obs_32["bounds"]["h"]
+        exp_x = (32 - 1 + (3 + 0.5) / 4) * (bw / 32)
+        exp_y = (18 - 1 + (3 + 0.5) / 4) * (bh / 18)
+        assert mv_af["ok"] and abs(mv_af["x"] - exp_x) < 3 and abs(mv_af["y"] - exp_y) < 3, (mv_af, exp_x, exp_y)
         obs_16 = mac.observe(mode="ax_only", grid_preset="16x9")
         assert obs_16["grid"]["range"] == "A1..P9" and obs_16["grid"]["micro_sub"] == 4, obs_16["grid"]
         # Restore default 24x14 + 5x5 and verify micro-zoom + continuous (cell_dx, cell_dy)
@@ -71,10 +76,20 @@ def main() -> int:
         print("  [PASS] Safety denylist blocked Keychain Access")
 
         print("\n=== 2. Live Actuation Test (Calculator.app: click, batch, type, hold, clipboard, wait_for_change) ===")
+        # macOS 26 Calculator restores its last expression/UI on relaunch — kill
+        # saved state so the test starts from a clean "0" keypad every run.
+        subprocess.run(["killall", "Calculator"], stderr=subprocess.DEVNULL, check=False)
+        shutil.rmtree(Path.home() / "Library/Saved Application State/com.apple.calculator.savedState", ignore_errors=True)
+        time.sleep(0.4)
         f_calc = mac.focus("Calculator", launch=True)
         time.sleep(1.0 if f_calc.get("launched") else 0.5)
         mac.focus("Calculator")
-        time.sleep(0.2)
+        for _ in range(40):  # wait until Calculator is actually frontmost (launch can race)
+            if (mac.status().get("frontmost_app") or {}).get("name") == "Calculator":
+                break
+            mac.focus("Calculator")
+            time.sleep(0.15)
+        time.sleep(0.3)
         c_obs = mac.observe(mode="fast", app="Calculator")
         by_lbl = {e["label"].lower(): e["ref"] for e in c_obs["elements"]}
         assert "7" in by_lbl and "multiply" in by_lbl and "6" in by_lbl and "equals" in by_lbl, sorted(by_lbl.keys())

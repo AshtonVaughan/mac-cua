@@ -126,6 +126,11 @@ def run_gauntlet() -> dict:
         tag = "PASS" if ok else "FAIL"
         print(f"  [{tag}] {name}: {json.dumps(detail)}")
 
+    # Build the zero-AX torture canvas binary if missing or stale.
+    torture_src = PROJ / "tests" / "torture_canvas.swift"
+    if (not TORTURE_BIN.is_file()) or TORTURE_BIN.stat().st_mtime < torture_src.stat().st_mtime:
+        subprocess.check_call(["swiftc", "-O", str(torture_src), "-o", str(TORTURE_BIN)])
+
     with MacCUA(auto_start=True) as mac:
         mac.reset_kill_switch()
         # Warm up both fast + tiled + ML pools so rss0 reflects steady-state working set, not lazy ANE paging
@@ -167,6 +172,13 @@ def run_gauntlet() -> dict:
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
             list(ex.map(worker, range(4)))
         mac.set_grid(preset="24x14x5")
+        # SCStream only pushes frames on real display updates; a static screen
+        # legitimately emits none. Force a window appear/disappear so the
+        # frames_received check is deterministic on any machine.
+        mac.focus("Calculator", launch=True)
+        time.sleep(0.6)
+        mac.key("cmd+q")
+        time.sleep(0.6)
         st1 = mac.status()
         rss1 = daemon_rss_mb(pid)
         frames1 = st1["scstream"]["frames_received"]
@@ -251,7 +263,7 @@ def run_gauntlet() -> dict:
 
             # 2C: Tiny 16x16pt unmarked target hit using PURE 24x14 -> 5x5 micro-grid (NO AX, NO OCR!)
             tiny = ts_reloc["targets"]["tiny_16pt"]
-            scr_bounds = {"x": 0, "y": 0, "w": 1920, "h": 1080}
+            scr_bounds = obs_reloc["bounds"]  # live display bounds, not a hardcoded resolution
             coarse_c, micro_c = pt_to_cell(tiny["cx"], tiny["cy"], scr_bounds, cols=24, rows=14, micro=5)
             z_obs = mac.observe(mode="fast", cell=coarse_c)
             mac.click(cell=micro_c, use_ax=False)
@@ -411,13 +423,13 @@ print(json.dumps({{"train": res, "rollout": {{"steps": roll["steps"], "avg_obs_m
         time.sleep(0.2)
 
         norm_typed = typed_back.replace("\u201c", '"').replace("\u201d", '"')
-        s3_ok = (tricky.lower() in norm_typed.lower()) and ("café" in typed_back) and ("@b" in typed_back) and ("1500" in calc_val) and ("1500" in final_doc)
+        s3_ok = (tricky.lower() in norm_typed.lower()) and ("café" in typed_back) and ("@b" in typed_back) and ("1500" in calc_val) and ("1500" in final_doc.replace(",", ""))
         record("stage3_multiapp_unicode_code", s3_ok, {
             "expected_code": tricky,
             "typed_back": typed_back,
             "unicode_and_symbols_exact": ("café" in typed_back and "@b" in typed_back and "100%" in typed_back),
             "calc_result": calc_val,
-            "final_textedit_contains_both": ("café" in final_doc and "1500" in final_doc),
+            "final_textedit_contains_both": ("café" in final_doc and "1500" in final_doc.replace(",", "")),
         })
 
         # =====================================================================
@@ -427,7 +439,7 @@ print(json.dumps({{"train": res, "rollout": {{"steps": roll["steps"], "avg_obs_m
         from loop import discover_providers
         provs = discover_providers()
         # Use funded cloud provider if GEMINI/ANTHROPIC/OPENAI key is present; otherwise validate full loop protocol without touching local MoE!
-        cloud_prov = next((p for p in provs["providers"] if p["id"] in ("gemini", "anthropic", "openai") and p["ready"]), None)
+        cloud_prov = next((p for p in provs["providers"] if p["id"] in ("deepseek", "gemini", "anthropic", "openai") and p["ready"]), None)
         mac.clipboard_set("UNTOUCHED")
         t_ag = time.perf_counter()
         if cloud_prov:
@@ -449,14 +461,14 @@ print(json.dumps({{"train": res, "rollout": {{"steps": roll["steps"], "avg_obs_m
                 {"thought": "Done", "action": "done", "summary": "Computed (84+16)*7 = 700 via Agent Loop"},
             ]
             ag = run_agent_task("Compute (84+16)*7", provider="gemini", model="gemini-2.5-flash", mode="fast", max_steps=10, mock_plan=plan)
-            mode_used = "cloud_ready_protocol_check (set GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY or fund OpenRouter for live cloud calls)"
+            mode_used = "cloud_ready_protocol_check (set DEEPSEEK_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY or fund OpenRouter for live cloud calls)"
         ag_s = round(time.perf_counter() - t_ag, 2)
         live_clip = mac.clipboard_get().replace(",", "").strip()
         try:
             mac.focus("Calculator"); time.sleep(0.15); mac.key("cmd+q"); time.sleep(0.2)
         except MacCUAError:
             pass
-        s4_ok = bool(ag.get("ok")) and ("700" in live_clip) and provs["recommended"] in ("gemini", "anthropic", "openrouter", "openai")
+        s4_ok = bool(ag.get("ok")) and ("700" in live_clip) and provs["recommended"] in ("deepseek", "gemini", "anthropic", "openrouter", "openai")
         record("stage4_agent_loop_cloud_ready", s4_ok, {
             "recommended_cloud_default": provs["recommended"],
             "mode": mode_used,

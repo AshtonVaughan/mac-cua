@@ -4,13 +4,13 @@
       "ok": true,
       "completed": 100,
       "errors": 0,
-      "wall_s": 6.05,
-      "p50_ms": 184.4,
-      "p95_ms": 468.5,
-      "scstream_frames_delta": 41,
-      "rss_before_mb": 143.6,
-      "rss_after_mb": 186.8,
-      "rss_delta_mb": 43.2
+      "wall_s": 14.8,
+      "p50_ms": 519.3,
+      "p95_ms": 628.0,
+      "scstream_frames_delta": 43,
+      "rss_before_mb": 529.0,
+      "rss_after_mb": 536.2,
+      "rss_delta_mb": 7.2
     },
     "stage2a_tiny_9pt_ocr": {
       "ok": true,
@@ -20,11 +20,11 @@
         "DEADBEEF",
         "DEPLOY_PROD_V2"
       ],
-      "tiled_ms": 482.2
+      "tiled_ms": 2192.1
     },
     "stage2b_relocated_custom_icon": {
       "ok": true,
-      "teach_ms": 10.5,
+      "teach_ms": 87.7,
       "pos_a": [
         597,
         345
@@ -35,21 +35,21 @@
       ],
       "true_positives": 1,
       "false_positives_on_distractors": 0,
-      "best_conf": 0.855
+      "best_conf": 0.906
     },
     "stage2c_tiny_16pt_micro_grid": {
-      "ok": false,
+      "ok": true,
       "target_center": [
         620,
         528
       ],
-      "coarse_cell": "H7",
-      "micro_cell": "H7.24",
-      "zoom_ms": 50.6,
-      "target_hits_recorded": 0
+      "coarse_cell": "J7",
+      "micro_cell": "J7.2",
+      "zoom_ms": 171.8,
+      "target_hits_recorded": 1
     },
     "stage2d_offcenter_autozoom_recovery": {
-      "ok": false,
+      "ok": true,
       "initial_offcenter_pt": [
         910,
         483
@@ -60,17 +60,17 @@
       ],
       "attempts": 2,
       "escalated_micro_zoom": true,
-      "zoom_cell": "L7",
+      "zoom_cell": "N6",
       "refined_point": [
         892,
         467
       ],
       "verified": true,
       "delta": 1,
-      "real_target_hits": 0
+      "real_target_hits": 1
     },
     "stage2e_live_drag_and_drop": {
-      "ok": false,
+      "ok": true,
       "from": [
         610,
         650
@@ -79,7 +79,7 @@
         1014,
         652
       ],
-      "drag_success_count": 0
+      "drag_success_count": 1
     },
     "stage5_mlx_multi_position": {
       "ok": true,
@@ -88,42 +88,42 @@
       "train_metrics": {
         "action_acc": 100.0,
         "cell_top1": 100.0,
-        "offset_l1": 0.0078,
-        "norm_point_err": 0.0006
+        "offset_l1": 0.2171,
+        "norm_point_err": 0.0176
       },
       "val_metrics": {
         "action_acc": 100.0,
-        "cell_top1": 0.0,
-        "offset_l1": 0.4074,
-        "norm_point_err": 0.1395
+        "cell_top1": 50.0,
+        "offset_l1": 0.4702,
+        "norm_point_err": 0.0811
       },
-      "mlx_infer_p50_ms": 0.329,
-      "live_rollout_obs_ms": 170.2,
-      "live_rollout_mlx_ms": 6.116,
-      "live_rollout_fps": 5.7
+      "mlx_infer_p50_ms": 0.969,
+      "live_rollout_obs_ms": 111.0,
+      "live_rollout_mlx_ms": 7.104,
+      "live_rollout_fps": 8.5
     },
     "stage3_multiapp_unicode_code": {
-      "ok": false,
+      "ok": true,
       "expected_code": "def f(x): return {\"a@b\": x * 2} # caf\u00e9 100%",
       "typed_back": "Def f(x): return {\"a@b\": x * 2} # caf\u00e9 100%",
       "unicode_and_symbols_exact": true,
-      "calc_result": "Def f(x): return {\"a@b\": x * 2} # caf\u00e9 100%",
-      "final_textedit_contains_both": false
+      "calc_result": "1500",
+      "final_textedit_contains_both": true
     },
     "stage4_agent_loop_cloud_ready": {
       "ok": true,
-      "recommended_cloud_default": "openrouter",
-      "mode": "cloud_ready_protocol_check (set GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY or fund OpenRouter for live cloud calls)",
+      "recommended_cloud_default": "deepseek",
+      "mode": "live_cloud:deepseek/deepseek-flash",
       "stop_reason": "done",
-      "steps": 7,
-      "elapsed_s": 6.56,
+      "steps": 4,
+      "elapsed_s": 7.88,
       "clipboard_result": "700",
-      "summary": "Computed (84+16)*7 = 700 via Agent Loop"
+      "summary": "Opened Calculator, cleared it, computed (84+16)*7 = 700, and copied the result to the clipboard."
     },
     "stage6_killswitch_and_denylist": {
       "ok": true,
       "midflight_batch_aborted_at": 3,
-      "midflight_abort_ms": 250.0,
+      "midflight_abort_ms": 252.4,
       "midflight_kill_switch": true,
       "killswitch_blocked_ops": "4/4",
       "denylist_blocked_apps": "4/4"
@@ -132,10 +132,10 @@
       "ok": true,
       "shutdown_blocked_over_ws": true,
       "bad_ws_token_401": true,
-      "large_ws_frame_bytes": 1355533,
+      "large_ws_frame_bytes": 819140,
       "exceeds_64kb_extended_frame": true
     }
   },
-  "passed": 7,
-  "failed": 4
+  "passed": 11,
+  "failed": 0
 }

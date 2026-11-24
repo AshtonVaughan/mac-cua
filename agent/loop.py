@@ -191,10 +191,18 @@ def extract_json_action(raw: str) -> dict[str, Any]:
     try:
         return json.loads(text)
     except json.JSONDecodeError:
-        m = re.search(r"\{.*\}", text, flags=re.DOTALL)
-        if m:
-            return json.loads(m.group(0))
-        raise ValueError(f"Model did not return valid JSON action: {raw[:240]}")
+        pass
+    # raw_decode at each '{' finds the first balanced top-level object — a greedy
+    # r"\{.*\}" merges two adjacent objects and dies with "Extra data".
+    dec = json.JSONDecoder()
+    for m in re.finditer(r"\{", text):
+        try:
+            obj, _end = dec.raw_decode(text, m.start())
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            continue
+    raise ValueError(f"Model did not return valid JSON action: {raw[:240]}")
 
 
 def _http_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float = 45.0) -> dict[str, Any]:

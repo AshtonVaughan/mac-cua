@@ -212,6 +212,9 @@ final class LiveScreenStream: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     private var lastFrameTs: Double = 0
     private var lastError: String = ""
     private var retryAttempt: Int = 0
+    private var startInFlight = false
+    private var startAttemptTs: Double = 0
+    private var watchdog: DispatchSourceTimer?
     private let videoQueue = DispatchQueue(label: "mac.cua.scstream", qos: .userInteractive)
 
     var isRunning: Bool {
@@ -253,12 +256,41 @@ final class LiveScreenStream: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         }
     }
 
+    /// Repeating liveness check: SCStream start hangs silently on some systems
+    /// (completion handler never fires, first frame never arrives). Without this
+    /// the stream stays nil forever with no error and no retry.
+    func startWatchdog() {
+        guard watchdog == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 4, repeating: 4)
+        timer.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.lock.lock()
+            let hasStream = self.stream != nil
+            let frames = self.frameCount
+            let inFlight = self.startInFlight
+            let attemptAge = self.startAttemptTs > 0 ? nowMs() - self.startAttemptTs : .greatestFiniteMagnitude
+            self.lock.unlock()
+            if inFlight && attemptAge < 8000 { return }                    // give the in-flight start time
+            if hasStream && frames > 0 { return }                        // healthy
+            if hasStream && frames == 0 && attemptAge < 8000 { return }  // fresh stream, first frame pending
+            self.start(displayIndex: self.activeDisplayIdx)              // dead or hung -> (re)start
+        }
+        timer.resume()
+        watchdog = timer
+    }
+
     func start(displayIndex reqIdx: Int = 0) {
+        lock.lock()
+        startInFlight = true
+        startAttemptTs = nowMs()
+        lock.unlock()
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, err in
             guard let self = self else { return }
             if let err = err {
                 self.lock.lock()
                 self.lastError = err.localizedDescription
+                self.startInFlight = false
                 let tries = self.retryAttempt
                 self.retryAttempt += 1
                 self.lock.unlock()
@@ -269,7 +301,10 @@ final class LiveScreenStream: NSObject, SCStreamOutput, SCStreamDelegate, @unche
                 }
                 return
             }
-            guard let displays = content?.displays, !displays.isEmpty else { return }
+            guard let displays = content?.displays, !displays.isEmpty else {
+                self.lock.lock(); self.startInFlight = false; self.lock.unlock()
+                return
+            }
             let idx = min(displays.count - 1, max(0, reqIdx))
             let disp = displays[idx]
             let filter = SCContentFilter(display: disp, excludingWindows: [])
@@ -309,6 +344,7 @@ final class LiveScreenStream: NSObject, SCStreamOutput, SCStreamDelegate, @unche
                     if let startErr = startErr {
                         self.lock.lock()
                         self.lastError = startErr.localizedDescription
+                        self.startInFlight = false
                         let tries = self.retryAttempt
                         self.retryAttempt += 1
                         self.lock.unlock()
@@ -320,6 +356,7 @@ final class LiveScreenStream: NSObject, SCStreamOutput, SCStreamDelegate, @unche
                     } else {
                         self.lock.lock()
                         self.stream = s
+                        self.startInFlight = false
                         self.lastError = ""
                         self.retryAttempt = 0
                         self.lock.unlock()
@@ -328,6 +365,7 @@ final class LiveScreenStream: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             } catch {
                 self.lock.lock()
                 self.lastError = error.localizedDescription
+                self.startInFlight = false
                 self.lock.unlock()
             }
         }
@@ -355,7 +393,13 @@ final class LiveScreenStream: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         lock.lock()
         guard let pb = latestBuffer else { lock.unlock(); return nil }
         let bounds = logicalBounds
+        // Stale-frame guard: SCStream only pushes frames on real display updates, so a
+        // quiet or partially-broken display can leave a seconds-old buffer in the ring
+        // while the screen has actually changed. Refuse frames older than 600ms — every
+        // caller falls back to an authoritative one-shot capture.
+        let stale = lastFrameTs > 0 && (nowMs() - lastFrameTs) > 600
         lock.unlock()
+        if stale { return nil }
 
         let srcW = CVPixelBufferGetWidth(pb)
         let srcH = CVPixelBufferGetHeight(pb)
@@ -1362,9 +1406,9 @@ struct IconClassResult {
 
 final class ANEFuseEngine: @unchecked Sendable {
     let modelsDir: String
-    let det640: MLModel
+    let det640: MLModel?
     var det1280: MLModel? = nil
-    let sigImg: MLModel
+    let sigImg: MLModel?
     let labels: [String]
     let isNegative: [Bool]
     let hasVisual: [Bool]
@@ -1392,6 +1436,21 @@ final class ANEFuseEngine: @unchecked Sendable {
     var frameSeq: Int = 0
     var lastFrameMs: Double = 0
     let startTime = Date()
+
+    func modelsLoadedDescription() -> [String] {
+        var out: [String] = []
+        if det640 != nil { out.append("OmniParserDetector(640,1280)") }
+        if sigImg != nil { out.append("SigLIP2-Base(\(labels.count) baked + \(customIcons.count) custom)") }
+        return out.isEmpty ? ["none (AX+OCR only — run scripts/setup_models.sh)"] : out
+    }
+
+    func modelsMissingDescription() -> [String] {
+        var out: [String] = []
+        if det640 == nil { out.append("OmniParserDetector.mlmodelc") }
+        if sigImg == nil { out.append("SigLIP2Image.mlmodelc") }
+        if sigImg != nil && labels.isEmpty { out.append("siglip2_labels.json/protos") }
+        return out
+    }
 
     func gridSummary(for bounds: CGRect? = nil) -> [String: Any] {
         let b = bounds ?? lastGridOriginBounds
@@ -1440,20 +1499,31 @@ final class ANEFuseEngine: @unchecked Sendable {
         let detURL = URL(fileURLWithPath: "\(modelsDir)/OmniParserDetector.mlmodelc").resolvingSymlinksInPath()
         let sigURL = URL(fileURLWithPath: "\(modelsDir)/SigLIP2Image.mlmodelc").resolvingSymlinksInPath()
 
+        // Models are OPTIONAL: without them the daemon still serves AX + Vision OCR
+        // observation and full actuation. Any RPC needing a missing model throws a
+        // clear "install models" error instead of taking the whole engine down.
         let cfg640 = MLModelConfiguration(); cfg640.computeUnits = .all; cfg640.functionName = "detect_640"
-        self.det640 = try MLModel(contentsOf: detURL, configuration: cfg640)
+        self.det640 = try? MLModel(contentsOf: detURL, configuration: cfg640)
 
         let cfgSig = MLModelConfiguration(); cfgSig.computeUnits = .all
-        self.sigImg = try MLModel(contentsOf: sigURL, configuration: cfgSig)
+        self.sigImg = try? MLModel(contentsOf: sigURL, configuration: cfgSig)
 
-        let metaData = try Data(contentsOf: URL(fileURLWithPath: "\(modelsDir)/siglip2_labels.json"))
-        let meta = try JSONDecoder().decode(PrototypeMeta.self, from: metaData)
-        self.labels = meta.labels
-        self.isNegative = meta.is_negative ?? Array(repeating: false, count: meta.count)
-        self.hasVisual = meta.has_visual ?? Array(repeating: true, count: meta.count)
-        self.logitScale = meta.logit_scale
-        self.logitBias = meta.logit_bias
-        self.visualAlpha = meta.visual_alpha
+        if let metaData = try? Data(contentsOf: URL(fileURLWithPath: "\(modelsDir)/siglip2_labels.json")),
+           let meta = try? JSONDecoder().decode(PrototypeMeta.self, from: metaData) {
+            self.labels = meta.labels
+            self.isNegative = meta.is_negative ?? Array(repeating: false, count: meta.count)
+            self.hasVisual = meta.has_visual ?? Array(repeating: true, count: meta.count)
+            self.logitScale = meta.logit_scale
+            self.logitBias = meta.logit_bias
+            self.visualAlpha = meta.visual_alpha
+        } else {
+            self.labels = []
+            self.isNegative = []
+            self.hasVisual = []
+            self.logitScale = 1.0
+            self.logitBias = 0.0
+            self.visualAlpha = 0.6
+        }
 
         func loadMatrix(_ path: String, rows: Int, cols: Int) throws -> [[Float]] {
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
@@ -1468,8 +1538,14 @@ final class ANEFuseEngine: @unchecked Sendable {
             }
             return out
         }
-        self.txtProtos = try loadMatrix("\(modelsDir)/siglip2_text_protos.bin", rows: meta.count, cols: meta.dim)
-        self.visProtos = try loadMatrix("\(modelsDir)/siglip2_visual_protos.bin", rows: meta.count, cols: meta.dim)
+        if !self.labels.isEmpty {
+            let protoDim = (try? JSONDecoder().decode(PrototypeMeta.self, from: Data(contentsOf: URL(fileURLWithPath: "\(modelsDir)/siglip2_labels.json"))))?.dim ?? 768
+            self.txtProtos = (try? loadMatrix("\(modelsDir)/siglip2_text_protos.bin", rows: self.labels.count, cols: protoDim)) ?? []
+            self.visProtos = (try? loadMatrix("\(modelsDir)/siglip2_visual_protos.bin", rows: self.labels.count, cols: protoDim)) ?? []
+        } else {
+            self.txtProtos = []
+            self.visProtos = []
+        }
         self.loadCustomIcons()
     }
 
@@ -1594,6 +1670,9 @@ final class ANEFuseEngine: @unchecked Sendable {
     }
 
     func embedSigLIP(_ img: CGImage) throws -> [Float] {
+        guard let sigImg = self.sigImg else {
+            throw NSError(domain: "MacCUA", code: 503, userInfo: [NSLocalizedDescriptionKey: "SigLIP2Image.mlmodelc not installed in models/ — run scripts/setup_models.sh"])
+        }
         let size = 256
         var bytes = [UInt8](repeating: 0, count: size * size * 4)
         bytes.withUnsafeMutableBytes { ptr in
@@ -1657,6 +1736,9 @@ final class ANEFuseEngine: @unchecked Sendable {
             }
         }
 
+        guard !labels.isEmpty, labels.count == txtProtos.count, labels.count == visProtos.count else {
+            throw NSError(domain: "MacCUA", code: 503, userInfo: [NSLocalizedDescriptionKey: "SigLIP2 prototype bank missing (siglip2_labels.json / *_protos.bin) — icon classification unavailable"])
+        }
         var bestPosIdx = 0
         var bestPosScore: Float = -1e9
         var bestPosTxtDot: Float = -1e9
@@ -1705,8 +1787,11 @@ final class ANEFuseEngine: @unchecked Sendable {
     }
 
     func runDetector(_ img: CGImage, dense: Bool, confThresh: Float = 0.08) throws -> [(CGRect, Float)] {
+        guard let detBase = self.det640 else {
+            throw NSError(domain: "MacCUA", code: 503, userInfo: [NSLocalizedDescriptionKey: "OmniParserDetector.mlmodelc not installed in models/ — run scripts/setup_models.sh"])
+        }
         let size = dense ? 1280 : 640
-        let model = dense ? try getDet1280() : det640
+        let model = dense ? try getDet1280() : detBase
         let origW = Float(img.width), origH = Float(img.height)
         let fSize = Float(size)
         let scale = min(fSize / origW, fSize / origH)
@@ -2807,7 +2892,8 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             "screen_recording_granted": CGPreflightScreenCaptureAccess(),
             "frontmost_app": ["name": front?.localizedName ?? "", "bundle_id": front?.bundleIdentifier ?? "", "pid": Int(front?.processIdentifier ?? 0)],
             "screens": screens,
-            "models_loaded": ["OmniParserDetector(640,1280)", "SigLIP2-Base(\(engine.labels.count) baked + \(engine.customIcons.count) custom)"],
+            "models_loaded": engine.modelsLoadedDescription(),
+            "models_missing": engine.modelsMissingDescription(),
             "custom_icons_count": engine.customIcons.count,
             "crop_cache_size": engine.cropCache.count,
             "last_frame_ms": round(engine.lastFrameMs * 10) / 10,
@@ -3426,7 +3512,7 @@ do {
     let t0 = nowMs()
     let engine = try ANEFuseEngine(modelsDir: MODELS_DIR)
     let loadMs = nowMs() - t0
-    FileHandle.standardError.write(Data("mac-cua-daemon: ANE models ready in \(String(format: "%.1f", loadMs)) ms (\(engine.labels.count) icon prototypes)\n".utf8))
+    FileHandle.standardError.write(Data("mac-cua-daemon: ready in \(String(format: "%.1f", loadMs)) ms — models: \(engine.modelsLoadedDescription().joined(separator: ", "))\(engine.modelsMissingDescription().isEmpty ? "" : " | missing: \(engine.modelsMissingDescription().joined(separator: ", "))")\n".utf8))
     // Run Unix socket accept loop on a background thread while keeping NSApplication.shared
     // running as a headless background process (.prohibited = no Dock icon) so NSWorkspace,
     // AXObserver push notifications, CGEventTap kill switch/recorder, and SCStream stay 100% live!
@@ -3434,6 +3520,7 @@ do {
     app.setActivationPolicy(.prohibited)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
         engine.screenStream.start(displayIndex: 0)
+        engine.screenStream.startWatchdog()
         engine.axTracker.start()
         engine.killSwitch.start(engine: engine)
     }

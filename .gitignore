@@ -1,5 +1,6 @@
 # Python / MLX virtual environments & build artifacts
 .venv/
+.venv-models/
 __pycache__/
 *.py[cod]
 *.egg-info/

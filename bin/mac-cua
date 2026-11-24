@@ -98,6 +98,23 @@ def main() -> int:
     if cmd == "stop":
         mac = MacCUA(auto_start=False)
         print(json.dumps(mac.shutdown(), indent=2))
+        # Force-kill the lock-file PID if the shutdown RPC doesn't take
+        # (e.g. daemon wedged on a hung SCStream callback).
+        import os, signal, time
+        for sig, wait_s in ((signal.SIGTERM, 1.0), (signal.SIGKILL, 0.5)):
+            try:
+                pid = int(Path("/tmp/mac-cua.sock.lock").read_text().strip())
+            except Exception:
+                break
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                break
+            time.sleep(wait_s)
         return 0
 
     with MacCUA(auto_start=True) as mac:
