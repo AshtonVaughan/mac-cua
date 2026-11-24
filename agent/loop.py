@@ -352,7 +352,10 @@ def _http_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeo
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")[:400]
-        raise RuntimeError(f"HTTP {e.code} from {url}: {err_body}") from e
+        # Providers like Gemini put the credential in the URL (?key=...) —
+        # never echo it into errors that reach traces, status files, or MCP callers.
+        safe_url = re.sub(r"([?&](?:key|api_key|access_token|token)=)[^&\s]+", r"\1<redacted>", url)
+        raise RuntimeError(f"HTTP {e.code} from {safe_url}: {err_body}") from e
 
 
 def call_llm(
