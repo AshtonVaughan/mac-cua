@@ -104,12 +104,14 @@ def discover_episodes(
     wanted = set(episode_ids or [])
     task_sub = (task_filter or "").strip().lower()
     paths: list[Path] = []
-    for entry in sorted(datasets_dir.iterdir()):
-        if not entry.is_dir():
-            continue
+    # Episodes may live one level down (flat) or deeper (grouped dirs like
+    # datasets/battery_round2/<task>-<ts>) — find every dir that holds one.
+    entries = sorted(
+        sf.parent for sf in datasets_dir.rglob("steps.jsonl")
+        if sf.is_file() and sf.stat().st_size > 0
+    )
+    for entry in entries:
         steps_file = entry / "steps.jsonl"
-        if not steps_file.is_file() or steps_file.stat().st_size == 0:
-            continue
         if wanted and entry.name not in wanted:
             continue
         if not include_failed:
