@@ -1438,7 +1438,11 @@ def main() -> int:
         time_budget_s=args.timeout,
         verify_done=not args.no_verify,
         reflect=not args.no_reflect,
-        checkpoint_file=Path(args.resume or args.checkpoint) if (args.resume or args.checkpoint) else None,
+        # --checkpoint is the WRITE target; --resume only seeds the start
+        # state, so `agent --resume a.json --checkpoint b.json` continues a
+        # run without destroying the original save point. A bare --resume
+        # advances its own file in place.
+        checkpoint_file=Path(args.checkpoint or args.resume) if (args.resume or args.checkpoint) else None,
         resume_state=resume_state,
     )
     print(json.dumps(res, indent=2))
