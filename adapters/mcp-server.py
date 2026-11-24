@@ -414,7 +414,11 @@ _task_threads: list[threading.Thread] = []
 def _call_tool(mid, params):
     try:
         res = dispatch(params.get("name", ""), params.get("arguments") or {})
-        reply(mid, {"content": [{"type": "text", "text": json.dumps(res, indent=2)}]})
+        # A tool that ran but failed (ok:false — e.g. a pilot task that hit a
+        # daemon error, timed out, or stopped by the kill switch) must still
+        # flag isError so clients don't read it as a successful call.
+        reply(mid, {"isError": isinstance(res, dict) and res.get("ok") is False,
+                    "content": [{"type": "text", "text": json.dumps(res, indent=2)}]})
     except Exception as exc:
         reply(mid, {"isError": True, "content": [{"type": "text", "text": json.dumps({"error": str(exc)})}]})
 
