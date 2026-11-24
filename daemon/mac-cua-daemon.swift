@@ -3767,6 +3767,16 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         let savedGridBounds = engine.lastGridOriginBounds
         defer { engine.lastGridOriginBounds = savedGridBounds }
         let waitEpoch = engine.currentCancelEpoch()
+        // Push-gated observe (#16): AXObserver events decide when a fresh
+        // observe is worth the ~100ms — a dialog closing fires a push event
+        // instantly, while an idle screen skips the observe entirely. The
+        // fallback cadence keeps OCR text/app conditions (no AX events)
+        // responsive at ~2x poll granularity instead of every poll.
+        var lastPush = engine.axTracker.pushEventCount
+        var lastObsAt = nowMs() - 1e9  // first observe runs immediately
+        let fallbackMs = Double(max(pollMs, 300))
+        var obs: [String: Any] = [:]
+        var obsPending = true
         while true {
             if engine.cancelledSince(waitEpoch) {
                 return ["ok": false, "cancelled": true, "elapsed_ms": round(nowMs() - t0)]
@@ -3775,10 +3785,27 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             if tripped {
                 return ["ok": false, "met": false, "error": "kill switch tripped during wait_for: \(reason)", "kill_switch": true]
             }
-            // Icon classification must stay on: icon-only refs are elements
-            // too, and skipping it would both blind ref_gone/ref_present to
-            // them and leave them un-seen so they go stale mid-wait.
-            let obs = try engine.observe(["mode": "fast", "classify_icons": true, "include_state_hash": false])
+            let now = nowMs()
+            let pushed = engine.axTracker.pushEventCount != lastPush
+            if obsPending || pushed || (now - lastObsAt) >= fallbackMs {
+                // Icon classification must stay on: icon-only refs are
+                // elements too, and skipping it would both blind
+                // ref_gone/ref_present to them and leave them un-seen so
+                // they go stale mid-wait.
+                obs = try engine.observe(["mode": "fast", "classify_icons": true, "include_state_hash": false])
+                lastObsAt = nowMs()
+                lastPush = engine.axTracker.pushEventCount
+                obsPending = false
+            } else {
+                // Nothing changed since the last observe — nap a slice of the
+                // poll interval and re-check push events / the deadline.
+                let remainMs = timeoutMs - (now - t0)
+                if remainMs <= 0 {
+                    return ["ok": true, "met": false, "timeout": true, "elapsed_ms": round(nowMs() - t0)]
+                }
+                usleep(UInt32(min(50.0, remainMs) * 1000))
+                continue
+            }
             let elems = (obs["elements"] as? [[String: Any]]) ?? []
             var met = true
             // ref_gone/ref_present mean "would this ref resolve now" — the
