@@ -125,6 +125,8 @@ def main() -> int:
     ap.add_argument("--vision", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
     ap.add_argument("--out", default="/tmp/pilot_battery_result.json")
+    ap.add_argument("--record-dir", default=None,
+                    help="Record each task's run as an MLX training episode under DIR/<task_id>")
     args = ap.parse_args()
 
     only = set((os.environ.get("MAC_CUA_BATTERY_TASKS") or "").split(",")) - {""}
@@ -142,6 +144,7 @@ def main() -> int:
         r = run_agent_task(
             t["goal"], provider=args.provider, model=args.model,
             max_steps=args.max_steps, vision=args.vision,
+            record_dir=Path(args.record_dir) / t["id"] if args.record_dir else None,
             verify_done=not args.no_verify,
         )
         elapsed = time.time() - t0

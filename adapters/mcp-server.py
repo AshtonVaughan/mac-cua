@@ -262,6 +262,7 @@ TOOLS = [
                 "no_reflect": {"type": "boolean", "default": False},
                 "status_file": {"type": "string", "description": "Optional path for live JSON status while the task runs."},
                 "trace_file": {"type": "string", "description": "Optional path to persist the full result incl. every step's trace."},
+                "record_dir": {"type": "string", "description": "Optional dir to record the run as an MLX training episode (steps.jsonl + meta.json)."},
             },
         },
     },
@@ -321,6 +322,7 @@ def dispatch(name: str, args: dict):
         try:
             status_path = checked_path("status_file")
             trace_path = checked_path("trace_file")
+            record_path = checked_path("record_dir")
         except ValueError as e:
             return {"error": str(e)}
 
@@ -341,6 +343,7 @@ def dispatch(name: str, args: dict):
                 vision=bool(args.get("vision", False)),
                 status_file=status_path,
                 trace_file=trace_path,
+                record_dir=record_path,
                 verify_done=not args.get("no_verify", False),
                 reflect=not args.get("no_reflect", False),
             )

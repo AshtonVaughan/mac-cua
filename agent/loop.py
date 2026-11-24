@@ -489,6 +489,90 @@ def call_llm(
     raise ValueError(f"Unsupported provider: {provider}")
 
 
+_MOD_ALIASES = {
+    "cmd": "command", "command": "command",
+    "opt": "option", "option": "option", "alt": "option",
+    "ctrl": "control", "control": "control",
+    "shift": "shift",
+}
+
+
+def _dataset_point(res: Any) -> tuple[float, float] | None:
+    for src in (res, res.get("click") if isinstance(res, dict) else None):
+        if isinstance(src, dict) and src.get("x") is not None and src.get("y") is not None:
+            return float(src["x"]), float(src["y"])
+    return None
+
+
+def _to_dataset_action(act: dict[str, Any], exec_res: Any, obs: dict[str, Any],
+                       atype: str) -> dict[str, Any] | None:
+    """Translate a pilot action into the Shadow Recorder's `action` dict form
+    (ml/dataset.py ACTION_TYPES): click/right_click/double_click/scroll/key/done.
+    Non-physical pilot actions (apps/clipboard/focus/wait/teach_icon) return None
+    and are skipped — the dataset has no type for them."""
+    bounds = obs.get("bounds") or {}
+    bw = max(1.0, float(bounds.get("w") or 1))
+    bh = max(1.0, float(bounds.get("h") or 1))
+    bx = float(bounds.get("x") or 0)
+    by = float(bounds.get("y") or 0)
+
+    def norm(x: float, y: float) -> tuple[float, float]:
+        return (round(min(0.9999, max(0.0, (x - bx) / bw)), 4),
+                round(min(0.9999, max(0.0, (y - by) / bh)), 4))
+
+    def ref_center() -> tuple[float, float] | None:
+        want = str(act.get("ref") or "").lstrip("@")
+        for e in (obs.get("elements") or []):
+            if str(e.get("ref") or "").lstrip("@") == want:
+                box = e.get("box") or {}
+                return (float(box.get("cx", float(box.get("x", 0)) + float(box.get("w", 0)) / 2)),
+                        float(box.get("cy", float(box.get("y", 0)) + float(box.get("h", 0)) / 2)))
+        return None
+
+    if atype in ("click", "click_cell", "click_and_verify"):
+        pt = _dataset_point(exec_res) or ref_center()
+        if pt is None:
+            return None
+        button = str(act.get("button") or "left").lower()
+        clicks = int(act.get("clicks", 1) or 1)
+        if button == "right":
+            dtype = "right_click"
+        elif clicks >= 2:
+            dtype = "double_click"
+        else:
+            dtype = "click"
+        nx, ny = norm(*pt)
+        return {"type": dtype, "norm_x": nx, "norm_y": ny, "x": int(pt[0]), "y": int(pt[1])}
+    if atype == "key":
+        combo = str(act.get("combo") or "").lower()
+        parts = [p for p in combo.split("+") if p]
+        mods = [m for m in (_MOD_ALIASES.get(p) for p in parts[:-1]) if m]
+        return {"type": "key", "key_name": (parts[-1] if parts else combo) or "unknown",
+                "modifiers": mods}
+    if atype == "type":
+        # No 'type' in ACTION_TYPES — a key action carrying the text as `char`
+        # is the closest the recorder schema can express.
+        return {"type": "key", "char": str(act.get("text") or "")}
+    if atype == "scroll":
+        pt = _dataset_point(exec_res) or ref_center() or (bx + bw / 2, by + bh / 2)
+        nx, ny = norm(*pt)
+        return {"type": "scroll", "norm_x": nx, "norm_y": ny,
+                "scroll_dx": float(act.get("dx", 0) or 0),
+                "scroll_dy": float(act.get("dy", 0) or 0)}
+    if atype == "batch":
+        for sub in (act.get("actions") or []):
+            if not isinstance(sub, dict):
+                continue
+            sub_t = str(sub.get("op") or sub.get("action") or "").lower()
+            d = _to_dataset_action({**sub, "action": sub_t}, exec_res, obs, sub_t)
+            if d is not None:
+                return d
+        return None
+    if atype == "done":
+        return {"type": "done"}
+    return None
+
+
 def run_agent_task(
     goal: str,
     *,
@@ -501,6 +585,7 @@ def run_agent_task(
     api_key: str | None = None,
     status_file: Path | None = None,
     trace_file: Path | None = None,
+    record_dir: Path | None = None,
     time_budget_s: float = 300.0,
     mock_plan: list[dict[str, Any]] | None = None,
     verify_done: bool = True,
@@ -573,6 +658,34 @@ def run_agent_task(
     write_status(True)
     pending_zoom: str | None = None
 
+    # Pilot self-recording: the run's (observation -> action) pairs are written
+    # as a Shadow Recorder episode, so successful runs become MLX training data.
+    record = record_dir is not None
+    recorded_steps: list[dict[str, Any]] = []
+
+    def record_step(act: dict[str, Any], exec_res: Any, obs: dict[str, Any], atype: str) -> None:
+        if not record:
+            return
+        d_act = _to_dataset_action(act, exec_res, obs, atype)
+        if d_act is None:
+            return
+        gshape = obs.get("grid_tensor_shape") or []
+        app = obs.get("app")
+        recorded_steps.append({
+            "step": len(recorded_steps),
+            "app": app.get("name") if isinstance(app, dict) else str(app or ""),
+            "bundle_id": str(obs.get("bundle_id") or (app.get("bundle_id") if isinstance(app, dict) else "") or ""),
+            "bounds": obs.get("bounds") or {},
+            "grid": {"cols": int(gshape[1]) if len(gshape) > 1 else 24,
+                     "rows": int(gshape[0]) if gshape else 14,
+                     "micro_sub": 5},
+            "element_count": len(obs.get("elements") or []),
+            "action": d_act,
+            "state_embedding": obs.get("state_embedding") or [],
+            "grid_tensor_shape": gshape,
+            "grid_tensor": obs.get("grid_tensor") or [],
+        })
+
     t_start = time.time()
     deadline = t_start + time_budget_s if time_budget_s and time_budget_s > 0 else None
 
@@ -593,6 +706,8 @@ def run_agent_task(
                 mode="fast" if pending_zoom else mode,
                 cell=pending_zoom,
                 save_screenshot=str(shot_path) if vision else None,
+                include_embeddings=record,
+                include_grid_tensor=record,
             )
             obs_ms = round((time.perf_counter() - t_obs0) * 1000, 1)
             used_zoom = pending_zoom
@@ -726,6 +841,7 @@ def run_agent_task(
                             if verdict.get("complete") is True:
                                 summary = str(act.get("summary") or thought or "Task complete.")
                                 stop_reason = "done_verified"
+                                record_step(act, {"done": True}, obs, atype)
                                 trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": {"done": True, "verified": True}})
                                 write_status(True)
                                 break
@@ -746,6 +862,7 @@ def run_agent_task(
                             pass  # verifier unavailable — accept done, mark unverified
                     summary = str(act.get("summary") or thought or "Task complete.")
                     stop_reason = "done"
+                    record_step(act, {"done": True}, obs, atype)
                     trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": {"done": True, "verified": False}})
                     write_status(True)
                     break
@@ -840,6 +957,7 @@ def run_agent_task(
                 and exec_res.get("ok") is True and not exec_res.get("error")
             )
 
+            record_step(act, exec_res, obs, atype)
             trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": exec_res})
             history_msgs.append({"role": "user", "content": f"Step {step + 1} App={obs.get('app')} Zoom={used_zoom} Count={obs.get('count')}"})
             history_msgs.append({"role": "assistant", "content": f"{raw_reply}\nResult: {json.dumps(exec_res)[:240]}"})
@@ -865,6 +983,19 @@ def run_agent_task(
         },
         "trace": trace,
     }
+    if record_dir is not None and recorded_steps:
+        try:
+            record_dir.mkdir(parents=True, exist_ok=True)
+            meta = {"task": goal, "source": "pilot", "provider": provider,
+                    "model": model, "ok": result["ok"],
+                    "stop_reason": stop_reason, "steps": len(recorded_steps)}
+            with (record_dir / "steps.jsonl").open("w", encoding="utf-8") as f:
+                for s in recorded_steps:
+                    f.write(json.dumps(s) + "\n")
+            (record_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        except Exception:
+            pass  # recording is best-effort; never fail a completed task
+        result["recorded_episode"] = str(record_dir)
     if trace_file is not None:
         try:
             # Full trace persisted for post-mortem debugging and for replaying
@@ -896,6 +1027,7 @@ def main() -> int:
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--status-file", default=None)
     ap.add_argument("--trace-file", default=None, help="Persist the full result incl. every step's trace to this JSON path")
+    ap.add_argument("--record-dir", default=None, help="Record the run as a Shadow Recorder episode (steps.jsonl + meta.json) for MLX training")
     ap.add_argument("--timeout", type=float, default=300.0, help="Wall-clock budget in seconds (0 = unlimited)")
     ap.add_argument("--no-verify", action="store_true", help="Accept 'done' without independent completion verification")
     ap.add_argument("--no-reflect", action="store_true", help="Disable LLM coach calls when the loop gets stuck")
@@ -917,6 +1049,7 @@ def main() -> int:
         base_url=args.base_url,
         status_file=Path(args.status_file) if args.status_file else None,
         trace_file=Path(args.trace_file) if args.trace_file else None,
+        record_dir=Path(args.record_dir) if args.record_dir else None,
         time_budget_s=args.timeout,
         verify_done=not args.no_verify,
         reflect=not args.no_reflect,
