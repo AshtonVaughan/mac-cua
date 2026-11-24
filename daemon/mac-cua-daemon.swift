@@ -3524,13 +3524,21 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             }
             do {
                 let res = try handleAction(op, step, engine: engine)
-                results.append(["step": idx, "op": op, "ok": true, "result": res])
+                // Handlers report kill-switch aborts and verify failures as
+                // ok:false dicts rather than thrown errors — propagate them,
+                // or an interrupted type would count as a successful step.
+                let stepOk = (res["ok"] as? Bool) ?? true
+                results.append(["step": idx, "op": op, "ok": stepOk, "result": res])
+                if !stepOk && (stopOnErr || (res["kill_switch"] as? Bool) == true) {
+                    return ["ok": false, "aborted_at": idx, "results": results]
+                }
             } catch {
                 results.append(["step": idx, "op": op, "ok": false, "error": error.localizedDescription])
                 if stopOnErr { return ["ok": false, "aborted_at": idx, "results": results] }
             }
         }
-        return ["ok": true, "completed": results.count, "results": results]
+        let allOk = !results.contains { ($0["ok"] as? Bool) == false }
+        return ["ok": allOk, "completed": results.count, "results": results]
 
     case "clear_cache":
         engine.cropCache.removeAll()
