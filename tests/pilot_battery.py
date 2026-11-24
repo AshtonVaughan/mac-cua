@@ -37,6 +37,31 @@ from loop import run_agent_task  # noqa: E402
 CALC_STATE = Path.home() / "Library/Saved Application State/com.apple.calculator.savedState"
 
 
+class BatterySkip(Exception):
+    """Setup refused: the target already exists and the battery didn't create
+    it — deleting a user's real file/folder to run a test is never OK."""
+
+
+def _guarded_reset(paths: list[Path], marker_name: str) -> None:
+    """Delete battery-created outputs, skip the task on foreign files.
+
+    The first run drops a sibling marker file; later runs may delete the
+    target only while that marker is present. A pre-existing path with no
+    marker is user data — raise BatterySkip instead of destroying it.
+    """
+    marker = paths[0].parent / marker_name
+    if any(p.exists() for p in paths) and not marker.is_file():
+        raise BatterySkip(
+            f"{paths[0]} already exists and wasn't created by the battery — "
+            "refusing to delete it")
+    for p in paths:
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
+    marker.touch()
+
+
 def quit_app(name: str, battery_docs_ok: bool = False) -> None:
     """Reset an app for a test without ever destroying user work.
 
@@ -285,16 +310,17 @@ TASKS: list[dict] = [
         "id": "finder_new_folder",
         "goal": ("Open Finder, show the Desktop folder, and create a new folder "
                  "named 'battery-dir-9'"),
-        "setup": lambda: shutil.rmtree(Path.home() / "Desktop" / "battery-dir-9",
-                                     ignore_errors=True),
+        "setup": lambda: _guarded_reset([Path.home() / "Desktop" / "battery-dir-9"],
+                                      "battery-dir-9.mac-cua-battery"),
         "check": lambda: check_dir(Path.home() / "Desktop" / "battery-dir-9"),
     },
     {
         "id": "textedit_save_file",
         "goal": ("Open TextEdit, create a new document, type 'battery-saved-55', "
                  "then save the document as 'battery-saved-55' in ~/Documents"),
-        "setup": lambda: ((Path.home() / "Documents" / "battery-saved-55.txt").unlink(missing_ok=True),
-                          (Path.home() / "Documents" / "battery-saved-55.rtf").unlink(missing_ok=True),
+        "setup": lambda: (_guarded_reset([Path.home() / "Documents" / "battery-saved-55.txt",
+                                        Path.home() / "Documents" / "battery-saved-55.rtf"],
+                                       "battery-saved-55.mac-cua-battery"),
                           quit_app("TextEdit", battery_docs_ok=True)),
         "check": lambda: check_file_any(
             [Path.home() / "Documents" / "battery-saved-55.txt",
@@ -327,8 +353,8 @@ TASKS: list[dict] = [
                  "'battery-m-note'; (5) in Finder, create a new folder named "
                  "'battery-m-56' on the Desktop"),
         "setup": lambda: (reset_calculator(),
-                          shutil.rmtree(Path.home() / "Desktop" / "battery-m-56",
-                                        ignore_errors=True),
+                          _guarded_reset([Path.home() / "Desktop" / "battery-m-56"],
+                                         "battery-m-56.mac-cua-battery"),
                           quit_app("TextEdit", battery_docs_ok=True),
                           quit_app("Notes")),
         "check": lambda: (check_clipboard("battery-m: 56")
@@ -423,6 +449,13 @@ def main() -> int:
         print(f"\n=== {t['id']}: {spec['goal']}", flush=True)
         try:
             spec["setup"]()
+        except BatterySkip as e:
+            results.append({"id": t["id"], "passed": False, "skipped": True,
+                            "agent_ok": None, "stop_reason": "skipped",
+                            "steps": 0, "check": str(e), "summary": "",
+                            "elapsed_s": 0.0})
+            print(f"  -> SKIP {e}", flush=True)
+            continue
         except Exception as e:
             print(f"  setup failed: {e}")
         time.sleep(1.0)
@@ -451,10 +484,12 @@ def main() -> int:
               f"reason={r.get('stop_reason')} steps={r.get('steps')} {check_msg} ({elapsed:.0f}s)", flush=True)
 
     passed_n = sum(1 for r in results if r["passed"])
+    skipped_n = sum(1 for r in results if r.get("skipped"))
     report = {
         "provider": args.provider,
         "model": args.model,
         "passed": passed_n,
+        "skipped": skipped_n,
         "total": len(results),
         "completion_rate": round(passed_n / max(1, len(results)), 3),
         "tasks": results,
