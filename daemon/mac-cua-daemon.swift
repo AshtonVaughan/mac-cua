@@ -3125,6 +3125,11 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
                 return ["ok": false, "error": "kill switch tripped during pointer move", "kill_switch": true]
             }
         } else {
+            // Mark the destination BEFORE posting: the event tap compares the
+            // incoming move to lastSyntheticPt, and an unmarked teleport far
+            // from the previous click would look like a human grabbing the
+            // mouse (false override trip).
+            engine.killSwitch.noteSyntheticPoint(pt)
             CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
         }
         return ["ok": true, "x": Int(round(pt.x)), "y": Int(round(pt.y))]
@@ -3292,18 +3297,23 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         let durMs = max(40, min(3000, (params["duration_ms"] as? Int) ?? 200))
         let (downT, dragT, upT, cgBtn) = mouseTypes(for: button)
 
+        engine.killSwitch.noteSyntheticPoint(p1)
         CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p1, mouseButton: .left)?.post(tap: .cghidEventTap)
         usleep(20_000)
         CGEvent(mouseEventSource: nil, mouseType: downT, mouseCursorPosition: p1, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
         usleep(25_000)
         let sleepUs = UInt32((durMs * 1000) / steps)
+        var lastCur = p1
         for i in 1...steps {
             if i % 5 == 0, engine.killSwitch.isTripped().0 {
-                CGEvent(mouseEventSource: nil, mouseType: upT, mouseCursorPosition: p2, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
+                // Release where the pointer actually is — releasing at p2
+                // would register a completed drop at the destination.
+                CGEvent(mouseEventSource: nil, mouseType: upT, mouseCursorPosition: lastCur, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
                 return ["ok": false, "error": "kill switch tripped during drag", "kill_switch": true, "partial": true]
             }
             let t = CGFloat(i) / CGFloat(steps)
             let cur = CGPoint(x: p1.x + (p2.x - p1.x) * t, y: p1.y + (p2.y - p1.y) * t)
+            lastCur = cur
             CGEvent(mouseEventSource: nil, mouseType: dragT, mouseCursorPosition: cur, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
             engine.killSwitch.noteSyntheticPoint(cur)
             usleep(sleepUs)
@@ -3315,6 +3325,7 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         _ = try checkFrontmostPolicy()
         if params["ref"] != nil || params["cell"] != nil || params["x"] != nil {
             let (pt, _) = try resolvePoint(params, engine: engine)
+            engine.killSwitch.noteSyntheticPoint(pt)
             CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
             usleep(15_000)
         }
@@ -3340,6 +3351,7 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
                     return ["ok": true, "mode": "ax_set_value", "chars": text.count]
                 }
             }
+            engine.killSwitch.noteSyntheticPoint(pt)
             CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
             usleep(15_000)
             CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
