@@ -148,6 +148,8 @@ def train_policy(
     lr: float = 2e-3,
     seed: int = 42,
     status_file: Path | None = None,
+    warmup_epochs: int = 3,
+    patience: int = 6,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     np.random.seed(seed)
@@ -190,6 +192,16 @@ def train_policy(
     optimizer = optim.AdamW(learning_rate=lr, weight_decay=1e-4)
     loss_and_grad_fn = nn.value_and_grad(model, compute_loss)
 
+    # Recipe (#26): linear warmup then cosine decay to 5% — a constant 2e-3
+    # AdamW rate overfits the small corpus and never settles at the bottom of
+    # the basin. Early stopping keeps the best-val checkpoint, not the last.
+    def lr_at(ep: int) -> float:
+        if warmup_epochs > 0 and ep <= warmup_epochs:
+            return lr * ep / warmup_epochs
+        t = (ep - warmup_epochs) / max(1, epochs - warmup_epochs)
+        import math
+        return lr * (0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, t))))
+
     def write_status(obj: dict[str, Any]) -> None:
         if status_file is not None:
             status_file.parent.mkdir(parents=True, exist_ok=True)
@@ -197,7 +209,14 @@ def train_policy(
 
     history: list[dict[str, Any]] = []
     last_loss = 0.0
+    best_score = -1.0
+    best_epoch = 0
+    evals_since_best = 0
+    stopped_early = False
+    out_dir = models_dir / name
+    best_path = out_dir / "_best_weights.safetensors"
     for ep in range(1, epochs + 1):
+        optimizer.learning_rate = lr_at(ep)
         np.random.shuffle(tr_idx)
         ep_losses: list[float] = []
         for start in range(0, len(tr_idx), batch_size):
@@ -221,16 +240,35 @@ def train_policy(
         last_loss = float(np.mean(ep_losses)) if ep_losses else 0.0
         if ep == 1 or ep % max(1, epochs // 10) == 0 or ep == epochs:
             val_m = evaluate_metrics(model, ds, val_idx)
-            rec = {"epoch": ep, "epochs": epochs, "loss": round(last_loss, 4), **val_m}
+            rec = {"epoch": ep, "epochs": epochs, "loss": round(last_loss, 4),
+                   "lr": round(lr_at(ep), 6), **val_m}
             history.append(rec)
             write_status({"running": ep < epochs, "name": name, "progress": round(ep / epochs, 3), **rec})
+            # Early stop on the hard metric pair — cell_top1 is what limits
+            # real click accuracy, action_acc saturates early.
+            score = float(val_m.get("action_acc", 0)) + float(val_m.get("cell_top1", 0))
+            if score > best_score:
+                best_score = score
+                best_epoch = ep
+                evals_since_best = 0
+                out_dir.mkdir(parents=True, exist_ok=True)
+                model.save_weights(str(best_path))
+            else:
+                evals_since_best += 1
+                if patience > 0 and evals_since_best >= patience:
+                    stopped_early = True
+                    break
+
+    # Restore the best-val weights, not whatever epoch the loop stopped on.
+    if best_path.is_file() and best_epoch > 0:
+        model.load_weights(str(best_path))
+        best_path.unlink(missing_ok=True)
 
     tr_metrics = evaluate_metrics(model, ds, tr_idx)
     val_metrics = evaluate_metrics(model, ds, val_idx)
     infer_ms = benchmark_inference_ms(model, ds.grid_rows, ds.grid_cols, ds.grid_channels)
     elapsed_s = round(time.perf_counter() - t0, 2)
 
-    out_dir = models_dir / name
     extra_cfg = {
         "name": name,
         "task": task or "",
@@ -254,6 +292,8 @@ def train_policy(
         "steps": ds.size,
         "grid": f"{ds.grid_cols}x{ds.grid_rows}",
         "epochs": epochs,
+        "stopped_early": stopped_early,
+        "best_epoch": best_epoch,
         "final_loss": round(last_loss, 4),
         "train_metrics": tr_metrics,
         "val_metrics": val_metrics,
@@ -278,6 +318,8 @@ def main() -> int:
     ap.add_argument("--epochs", type=int, default=80)
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=2e-3)
+    ap.add_argument("--warmup-epochs", type=int, default=3)
+    ap.add_argument("--patience", type=int, default=6, help="Early-stop evals without val improvement (0 = off); best-val weights are restored")
     ap.add_argument("--status-file", default=None)
     args = ap.parse_args()
 
@@ -291,6 +333,8 @@ def main() -> int:
         epochs=args.epochs,
         batch_size=args.batch_size,
         lr=args.lr,
+        warmup_epochs=args.warmup_epochs,
+        patience=args.patience,
         status_file=Path(args.status_file) if args.status_file else None,
     )
     print(json.dumps(res, indent=2))
