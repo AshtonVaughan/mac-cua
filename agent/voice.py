@@ -43,7 +43,7 @@ _YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "aff
 _YES_PHRASES = ("go ahead", "do it", "run it", "go for it", "sounds good", "looks good")
 # A negative anywhere in the reply wins over any affirmative word — "no,
 # please stop" must never confirm.
-_NO_WORDS = {"no", "nope", "nah", "don't", "dont", "stop", "cancel", "never", "negative", "not"}
+_NO_STRONG = {"no", "nope", "nah", "cancel", "never", "negative", "don't", "dont", "not"}
 
 
 ROUTER_PROMPT = """You are the front-door router for a voice assistant that can both chat and operate this Mac.
@@ -258,8 +258,12 @@ class VoiceAssistant:
         if not resp:
             return False
         print(f"\033[93m[you]\033[0m {resp}", flush=True)
-        # Keyword verdicts flip-flop on real phrasing ("no, please stop" vs
-        # "yes, stop the music" vs "okay, no, cancel that") — ask the LLM.
+        words = {w.strip(".,!?;:") for w in resp.split()}
+        yes_cue = bool(words & _YES_WORDS) or any(p in resp for p in _YES_PHRASES)
+        # Approval requires BOTH an explicit affirmative cue in the transcript
+        # AND the model's agreement: prose like "the assistant will approve"
+        # can't pass without a yes-word, and "okay, no, cancel that" can't
+        # pass on a stray affirmative the model reads as a refusal.
         try:
             raw = call_llm(
                 provider=self.provider, model=self.model,
@@ -272,11 +276,12 @@ class VoiceAssistant:
                               'Reply with STRICTLY ONE JSON object: {"approve": true} or {"approve": false}')
             start = raw.find("{")
             obj, _ = json.JSONDecoder().raw_decode(raw, start) if start >= 0 else ({}, 0)
-            return bool(isinstance(obj, dict) and obj.get("approve") is True)
+            llm_ok = bool(isinstance(obj, dict) and obj.get("approve") is True)
+            return llm_ok and yes_cue
         except Exception:
             # LLM unreachable → conservative keyword verdict on the first word.
             first = resp.split()[0].strip(".,!?;:") if resp.split() else ""
-            if first in _NO_WORDS:
+            if words & _NO_STRONG:
                 return False
             return first in _YES_WORDS or any(resp.startswith(p) for p in _YES_PHRASES)
 
