@@ -3482,6 +3482,9 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         if verify {
             before = captureVerifySnapshot(around: p2, engine: engine)
             axBefore = engine.axTracker.pushEventCount
+            // The baseline capture takes ~100ms — a kill-switch trip during
+            // it must stop the drag BEFORE the first mouse event posts.
+            try engine.killSwitch.checkAllowed()
         }
         engine.killSwitch.noteSyntheticPoint(p1)
         CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p1, mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -3532,6 +3535,7 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         if verify {
             before = captureVerifySnapshot(around: anchor, engine: engine)
             axBefore = engine.axTracker.pushEventCount
+            try engine.killSwitch.checkAllowed()
         }
         let dx = Int32((params["dx"] as? Int) ?? 0)
         let dy = Int32((params["dy"] as? Int) ?? -5)
@@ -3600,6 +3604,7 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         if verify {
             typeBefore = captureVerifySnapshot(around: typeAnchor, engine: engine)
             typeAxBefore = engine.axTracker.pushEventCount
+            try engine.killSwitch.checkAllowed()
         }
         let delayMs = max(0, min(80, (params["delay_ms"] as? Int) ?? 6))
         let jitterMs = max(0, min(40, (params["jitter_ms"] as? Int) ?? 0))
@@ -3684,6 +3689,7 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             }
             before = captureVerifySnapshot(around: anchor, engine: engine)
             axBefore = engine.axTracker.pushEventCount
+            try engine.killSwitch.checkAllowed()
         }
         let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
         let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
