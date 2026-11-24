@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -88,6 +89,8 @@ class EpisodeDataset:
     key_vocab: list[str]
     episode_ids: list[str]
     step_episode: np.ndarray    # (N,) int32 — index into episode_ids per step
+    task_idx: np.ndarray        # (N,) int32 — index into task_vocab per step
+    task_vocab: list[str]
 
     @property
     def size(self) -> int:
@@ -143,6 +146,27 @@ def discover_episodes(
     return paths
 
 
+_LEAD_TS = re.compile(r"^\d{8}_\d{6}_?")
+_TRAIL_TS = re.compile(r"[-_]\d{6,}$")
+
+
+def episode_task_label(ep_dir: Path) -> str:
+    """Task class for conditioning: meta.task_name, else dir name with the
+    timestamp suffix stripped ('calc_simple-1795521026' -> 'calc_simple',
+    '20261124_014054_gauntlet_ml' -> 'gauntlet_ml')."""
+    meta_file = ep_dir / "meta.json"
+    if meta_file.is_file():
+        try:
+            tn = json.loads(meta_file.read_text()).get("task_name")
+            if tn:
+                return str(tn).strip().lower()
+        except Exception:
+            pass
+    name = _LEAD_TS.sub("", ep_dir.name)
+    name = _TRAIL_TS.sub("", name)
+    return name.strip().lower() or "unknown"
+
+
 def load_dataset(
     datasets_dir: Path = DEFAULT_DATASETS_DIR,
     task_filter: str | None = None,
@@ -155,7 +179,7 @@ def load_dataset(
     if not ep_dirs:
         raise ValueError(f"No recorded episodes found in {datasets_dir} (task_filter={task_filter!r})")
 
-    raw_episodes: list[tuple[str, list[dict[str, Any]]]] = []
+    raw_episodes: list[tuple[str, list[dict[str, Any]], str]] = []
     inferred_rows = target_rows
     inferred_cols = target_cols
     inferred_micro = 5
@@ -179,7 +203,7 @@ def load_dataset(
                 if act.get("type") == "key":
                     key_set.add(format_key_token(act))
         if steps:
-            raw_episodes.append((ep.name, steps))
+            raw_episodes.append((ep.name, steps, episode_task_label(ep)))
 
     if not raw_episodes:
         raise ValueError("Selected episodes contain zero valid steps.")
@@ -188,13 +212,16 @@ def load_dataset(
     cols = int(inferred_cols or 24)
     key_vocab = ["<none>"] + sorted(key_set)
     key_to_idx = {k: i for i, k in enumerate(key_vocab)}
+    task_vocab = sorted({t for _, _, t in raw_episodes})
+    task_to_idx = {t: i for i, t in enumerate(task_vocab)}
 
     embs, grids, ctxs = [], [], []
     y_act, y_cell, y_off, y_pt, y_key, y_scr = [], [], [], [], [], []
     step_eps: list[int] = []
+    step_tasks: list[int] = []
     loaded_ids: list[str] = []
 
-    for ep_i, (ep_id, steps) in enumerate(raw_episodes):
+    for ep_i, (ep_id, steps, task_label) in enumerate(raw_episodes):
         loaded_ids.append(ep_id)
         prev_act: dict[str, Any] | None = None
         total = max(1, len(steps))
@@ -230,6 +257,7 @@ def load_dataset(
             y_key.append(key_to_idx.get(format_key_token(act), 0) if atype == "key" else 0)
             y_scr.append(float(np.clip(act.get("scroll_dy", 0) / 10.0, -1.0, 1.0)))
             step_eps.append(ep_i)
+            step_tasks.append(task_to_idx[task_label])
             prev_act = act
 
     return EpisodeDataset(
@@ -248,4 +276,6 @@ def load_dataset(
         key_vocab=key_vocab,
         episode_ids=loaded_ids,
         step_episode=np.asarray(step_eps, dtype=np.int32),
+        task_idx=np.asarray(step_tasks, dtype=np.int32),
+        task_vocab=task_vocab,
     )

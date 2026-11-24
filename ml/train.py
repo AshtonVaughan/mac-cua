@@ -39,8 +39,9 @@ def compute_loss(
     y_has_point: mx.array,
     y_key: mx.array,
     y_scroll_dy: mx.array,
+    task_idx: mx.array,
 ) -> mx.array:
-    out = model(state_emb, grid_tensor, prev_ctx)
+    out = model(state_emb, grid_tensor, prev_ctx, task_idx)
 
     # 1. Action type classification loss
     l_act = mx.mean(nn.losses.cross_entropy(out["action_logits"], y_action))
@@ -79,7 +80,8 @@ def evaluate_metrics(model: MacCUAPolicy, ds, idx: np.ndarray) -> dict[str, floa
     s = mx.array(ds.state_emb[idx])
     g = mx.array(ds.grid_tensor[idx])
     p = mx.array(ds.prev_ctx[idx])
-    out = model(s, g, p)
+    t = mx.array(ds.task_idx[idx])
+    out = model(s, g, p, t)
     mx.eval(out)
 
     pred_act = np.asarray(mx.argmax(out["action_logits"], axis=-1))
@@ -118,14 +120,15 @@ def benchmark_inference_ms(model: MacCUAPolicy, rows: int, cols: int, runs: int 
     s = mx.zeros((1, 768), dtype=mx.float32)
     g = mx.zeros((1, rows, cols, 9), dtype=mx.float32)
     p = mx.zeros((1, 10), dtype=mx.float32)
+    t = mx.zeros((1,), dtype=mx.int32)
     # Warmup
     for _ in range(5):
-        out = model(s, g, p)
+        out = model(s, g, p, t)
         mx.eval(out)
     times = []
     for _ in range(runs):
         t0 = time.perf_counter()
-        out = model(s, g, p)
+        out = model(s, g, p, t)
         mx.eval(out)
         times.append((time.perf_counter() - t0) * 1000.0)
     times.sort()
@@ -179,6 +182,7 @@ def train_policy(
         grid_cols=ds.grid_cols,
         num_actions=len(ACTION_TYPES),
         num_keys=len(ds.key_vocab),
+        num_tasks=len(ds.task_vocab),
     )
     mx.eval(model.parameters())
 
@@ -208,6 +212,7 @@ def train_policy(
                 mx.array(ds.y_has_point[b_idx]),
                 mx.array(ds.y_key[b_idx]),
                 mx.array(ds.y_scroll_dy[b_idx]),
+                mx.array(ds.task_idx[b_idx]),
             )
             optimizer.update(model, grads)
             mx.eval(model.parameters(), optimizer.state, loss)
@@ -231,6 +236,7 @@ def train_policy(
         "micro_sub": ds.micro_sub,
         "action_types": ACTION_TYPES,
         "key_vocab": ds.key_vocab,
+        "task_vocab": ds.task_vocab,
         "episodes": ds.episode_ids,
         "num_steps": ds.size,
         "trained_at": time.strftime("%Y-%m-%dT%H:%M:%S"),

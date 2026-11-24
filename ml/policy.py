@@ -40,6 +40,8 @@ class MacCUAPolicy(nn.Module):
         prev_dim: int = 10,
         hidden_dim: int = 128,
         conv_dim: int = 64,
+        num_tasks: int = 0,
+        task_dim: int = 32,
     ) -> None:
         super().__init__()
         self.grid_rows = grid_rows
@@ -50,11 +52,20 @@ class MacCUAPolicy(nn.Module):
         self.prev_dim = prev_dim
         self.hidden_dim = hidden_dim
         self.conv_dim = conv_dim
+        self.num_tasks = num_tasks
+        self.task_dim = task_dim
 
         # Balanced two-stream global context encoder (semantic screen + temporal history)
         self.state_fc = nn.Linear(state_dim, 96)
         self.prev_fc = nn.Linear(prev_dim, 32)
-        self.ctx_ln = nn.LayerNorm(hidden_dim)
+        # Goal conditioning: a learned task-class embedding joins the context,
+        # so the same screen can drive different actions per task (FiLM below
+        # modulates the conv features with it).
+        if num_tasks > 0:
+            self.task_emb = nn.Embedding(num_tasks, task_dim)
+        ctx_dim = 96 + 32 + (task_dim if num_tasks > 0 else 0)
+        self.ctx_ln = nn.LayerNorm(ctx_dim)
+        self.ctx_proj = nn.Linear(ctx_dim, hidden_dim) if ctx_dim != hidden_dim else None
         self.ctx_fc2 = nn.Linear(hidden_dim, hidden_dim)
 
         # CoordConv (9 grid channels + 2 normalized x/y coord channels = 11) + learnable 2D pos emb
@@ -87,11 +98,19 @@ class MacCUAPolicy(nn.Module):
         state_emb: mx.array,
         grid_tensor: mx.array,
         prev_ctx: mx.array,
+        task_idx: mx.array | None = None,
     ) -> dict[str, mx.array]:
         b, r, c, _ = grid_tensor.shape
         s_h = nn.gelu(self.state_fc(state_emb))
         p_h = nn.gelu(self.prev_fc(prev_ctx))
-        ctx = nn.gelu(self.ctx_ln(mx.concatenate([s_h, p_h], axis=-1)))
+        parts = [s_h, p_h]
+        if self.num_tasks > 0:
+            if task_idx is None:
+                task_idx = mx.zeros((b,), dtype=mx.int32)
+            parts.append(nn.gelu(self.task_emb(task_idx)))
+        ctx = nn.gelu(self.ctx_ln(mx.concatenate(parts, axis=-1)))
+        if self.ctx_proj is not None:
+            ctx = nn.gelu(self.ctx_proj(ctx))
         ctx = ctx + nn.gelu(self.ctx_fc2(ctx))
 
         # CoordConv + learnable 2D spatial embeddings + FiLM global conditioning
@@ -135,6 +154,8 @@ class MacCUAPolicy(nn.Module):
             "prev_dim": self.prev_dim,
             "hidden_dim": self.hidden_dim,
             "conv_dim": self.conv_dim,
+            "num_tasks": self.num_tasks,
+            "task_dim": self.task_dim,
             **(extra_config or {}),
         }
         (model_dir / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
@@ -151,6 +172,8 @@ class MacCUAPolicy(nn.Module):
             prev_dim=int(cfg.get("prev_dim", 10)),
             hidden_dim=int(cfg.get("hidden_dim", 128)),
             conv_dim=int(cfg.get("conv_dim", 64)),
+            num_tasks=int(cfg.get("num_tasks", 0)),
+            task_dim=int(cfg.get("task_dim", 32)),
         )
         model.load_weights(str(model_dir / "weights.safetensors"))
         mx.eval(model.parameters())

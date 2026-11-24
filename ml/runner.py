@@ -24,7 +24,7 @@ from policy import MacCUAPolicy, grid_col_to_letters  # noqa: E402
 
 
 class MacCUAPolicyRunner:
-    def __init__(self, model_dir: Path) -> None:
+    def __init__(self, model_dir: Path, task: str | None = None) -> None:
         self.model_dir = Path(model_dir)
         self.model, self.cfg = MacCUAPolicy.load_checkpoint(self.model_dir)
         self.rows = int(self.cfg["grid_rows"])
@@ -32,11 +32,26 @@ class MacCUAPolicyRunner:
         self.micro_sub = int(self.cfg.get("micro_sub", 5))
         self.action_types = list(self.cfg.get("action_types", ACTION_TYPES))
         self.key_vocab = list(self.cfg.get("key_vocab", ["<none>"]))
+        # Goal-conditioned checkpoints carry the task vocab they trained on.
+        # Pick the requested task (or the training --task filter); unknown
+        # names fall back to index 0 with a warning the caller sees in config.
+        self.task_vocab = list(self.cfg.get("task_vocab", []))
+        self.num_tasks = int(self.cfg.get("num_tasks", 0))
+        wanted = (task or self.cfg.get("task") or "").strip().lower()
+        if self.num_tasks > 0 and wanted in self.task_vocab:
+            self._task_idx = self.task_vocab.index(wanted)
+        else:
+            self._task_idx = 0
+        self.task_warning = (
+            None if self.num_tasks == 0 or wanted in self.task_vocab or not wanted
+            else f"task {wanted!r} not in task_vocab {self.task_vocab} — using index 0"
+        )
         # Warm up MLX Metal shader graph once so step 0 runs in <1ms
         _w = self.model(
             mx.zeros((1, 768), dtype=mx.float32),
             mx.zeros((1, self.rows, self.cols, 9), dtype=mx.float32),
             mx.zeros((1, 10), dtype=mx.float32),
+            mx.array([self._task_idx], dtype=mx.int32) if self.num_tasks > 0 else None,
         )
         mx.eval(_w)
 
@@ -46,7 +61,10 @@ class MacCUAPolicyRunner:
         grid = normalize_grid_tensor(obs.get("grid_tensor"), rows=self.rows, cols=self.cols)[None, :, :, :]
         pctx = encode_prev_context(prev_action, step_frac)[None, :]
 
-        out = self.model(mx.array(emb), mx.array(grid), mx.array(pctx))
+        out = self.model(
+            mx.array(emb), mx.array(grid), mx.array(pctx),
+            mx.array([self._task_idx], dtype=mx.int32) if self.num_tasks > 0 else None,
+        )
         mx.eval(out)
 
         act_probs = np.asarray(mx.softmax(out["action_logits"][0], axis=-1))
@@ -202,6 +220,7 @@ def main() -> int:
     ap.add_argument("--fps", type=float, default=10.0)
     ap.add_argument("--live", action="store_true", help="Actually execute clicks/keys (default is safe dry-run)")
     ap.add_argument("--app", default=None, help="Focus (and launch) this app before running — the context the policy was trained on")
+    ap.add_argument("--task", default=None, help="Task class the model was conditioned on (e.g. calc_simple); required to steer goal-conditioned checkpoints")
     ap.add_argument("--status-file", default=None)
     args = ap.parse_args()
 
@@ -212,7 +231,9 @@ def main() -> int:
         print(json.dumps({"ok": False, "error": f"Model not found: {mdir}"}))
         return 1
 
-    runner = MacCUAPolicyRunner(mdir)
+    runner = MacCUAPolicyRunner(mdir, task=args.task)
+    if runner.task_warning:
+        print(json.dumps({"warning": runner.task_warning}), file=sys.stderr)
     res = runner.run(
         max_steps=args.max_steps,
         max_fps=args.fps,
