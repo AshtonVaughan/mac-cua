@@ -757,7 +757,7 @@ def run_agent_task(
 
     write_status(False)
     return {
-        "ok": True,
+        "ok": stop_reason in ("done", "done_verified"),
         "goal": goal,
         "provider": provider,
         "model": model,
