@@ -39,8 +39,11 @@ class MicUnavailable(Exception):
     """The microphone could not be opened — a fatal condition, not silence."""
 
 
-_YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "affirmative", "please"}
+_YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "affirmative"}
 _YES_PHRASES = ("go ahead", "do it", "run it", "go for it", "sounds good", "looks good")
+# A negative anywhere in the reply wins over any affirmative word — "no,
+# please stop" must never confirm.
+_NO_WORDS = {"no", "nope", "nah", "don't", "dont", "stop", "cancel", "never", "negative", "not"}
 
 
 ROUTER_PROMPT = """You are the front-door router for a voice assistant that can both chat and operate this Mac.
@@ -247,6 +250,8 @@ class VoiceAssistant:
             return False
         print(f"\033[93m[you]\033[0m {resp}", flush=True)
         words = {w.strip(".,!?;:") for w in resp.split()}
+        if words & _NO_WORDS:
+            return False
         return bool(words & _YES_WORDS) or any(p in resp for p in _YES_PHRASES)
 
     def run_task(self, goal: str) -> dict[str, Any]:
