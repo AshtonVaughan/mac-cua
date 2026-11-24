@@ -34,9 +34,17 @@ from loop import run_agent_task  # noqa: E402
 CALC_STATE = Path.home() / "Library/Saved Application State/com.apple.calculator.savedState"
 
 
-def reset_calculator() -> None:
-    subprocess.run(["osascript", "-e", 'tell application "Calculator" to quit'],
+def quit_app(name: str) -> None:
+    # 'quit saving no' closes unsaved docs without a save prompt (a plain
+    # 'quit' blocks the AppleScript for good behind the sheet).
+    subprocess.run(["osascript", "-e",
+                    f'tell application "{name}" to quit saving no'],
                    capture_output=True, timeout=10)
+    subprocess.run(["killall", name], capture_output=True)
+
+
+def reset_calculator() -> None:
+    quit_app("Calculator")
     subprocess.run(["rm", "-rf", str(CALC_STATE)], capture_output=True)
 
 
@@ -74,8 +82,7 @@ TASKS: list[dict] = [
     {
         "id": "textedit_write",
         "goal": "Open TextEdit, create a new document, type 'battery-check-42', then copy that exact text to the clipboard",
-        "setup": lambda: subprocess.run(["osascript", "-e", 'tell application "TextEdit" to quit'],
-                                        capture_output=True, timeout=10),
+        "setup": lambda: quit_app("TextEdit"),
         "check": lambda: check_clipboard("battery-check-42"),
     },
     {
@@ -83,9 +90,7 @@ TASKS: list[dict] = [
         "goal": ("Open Calculator and compute 25*4. Then open TextEdit, type 'Result: ', "
                  "paste the computed value after it, then select the whole line and copy it "
                  "to the clipboard"),
-        "setup": lambda: (reset_calculator(), subprocess.run(
-            ["osascript", "-e", 'tell application "TextEdit" to quit'],
-            capture_output=True, timeout=10)),
+        "setup": lambda: (reset_calculator(), quit_app("TextEdit")),
         "check": lambda: check_clipboard("Result: 100"),
     },
     {
