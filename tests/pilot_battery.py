@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -138,12 +139,20 @@ def main() -> int:
         "completion_rate": round(passed_n / max(1, len(results)), 3),
         "tasks": results,
     }
-    # O_NOFOLLOW + 0600: a planted symlink at the default /tmp path can't
-    # redirect the write over another file, and other users can't read it.
-    fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    os.fchmod(fd, 0o600)  # tighten an existing file left readable by an older run
-    with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(report, indent=2))
+    # Atomic temp+rename: a planted symlink at the default /tmp path can't
+    # redirect the write (rename replaces the link itself), the old report is
+    # never truncated before the new one is ready, and mode 0600 keeps other
+    # users out of reports that may quote task content.
+    out_path = Path(args.out)
+    tmp_fd, tmp_name = tempfile.mkstemp(dir=str(out_path.parent), prefix=out_path.name + ".", suffix=".tmp")
+    try:
+        os.fchmod(tmp_fd, 0o600)
+        with os.fdopen(tmp_fd, "w") as f:
+            f.write(json.dumps(report, indent=2))
+        os.replace(tmp_name, args.out)
+    except Exception:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     print(f"\n=== BATTERY: {passed_n}/{len(results)} ({report['completion_rate']:.0%}) -> {args.out}")
     return 0 if passed_n == len(results) else 1
 
