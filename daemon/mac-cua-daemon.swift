@@ -3543,7 +3543,7 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
 
     case "wait_for_change":
         let timeoutMs = Double((params["timeout_ms"] as? Int) ?? 4000)
-        let pollMs = max(40, (params["poll_ms"] as? Int) ?? 80)
+        let pollMs = min(5000, max(40, (params["poll_ms"] as? Int) ?? 80))
         let minDelta = (params["min_delta"] as? Double) ?? 0.015
         let t0 = nowMs()
         let baseline: [Float]
@@ -3571,7 +3571,7 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         // fast observe until refs/text/app match. This is the primitive
         // pilots need for "wait until the dialog closes" / "until X appears".
         let timeoutMs = Double((params["timeout_ms"] as? Int) ?? 8000)
-        let pollMs = max(60, (params["poll_ms"] as? Int) ?? 150)
+        let pollMs = min(5000, max(60, (params["poll_ms"] as? Int) ?? 150))
         let strip = { (s: String) in s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "^@", with: "", options: .regularExpression) }
         let wantRefGone = (params["ref_gone"] as? String).map(strip)
         let wantRefPresent = (params["ref_present"] as? String).map(strip)
