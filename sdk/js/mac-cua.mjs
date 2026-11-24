@@ -21,9 +21,10 @@ const DAEMON_BIN = path.resolve(__dirname, "../../bin/mac-cua-daemon");
 const DEFAULT_SOCKET = process.env.MAC_CUA_SOCKET || "/tmp/mac-cua.sock";
 
 export class MacCUA {
-  constructor({ socketPath = DEFAULT_SOCKET, autoStart = true } = {}) {
+  constructor({ socketPath = DEFAULT_SOCKET, autoStart = true, rpcTimeoutMs = 30000 } = {}) {
     this.socketPath = socketPath;
     this.autoStart = autoStart;
+    this.rpcTimeoutMs = rpcTimeoutMs;
     this.sock = null;
     this.seq = 0;
     this.buf = "";
@@ -92,11 +93,19 @@ export class MacCUA {
     });
   }
 
-  async rpc(method, params = {}) {
+  async rpc(method, params = {}, timeoutMs = this.rpcTimeoutMs) {
     if (!this.sock) await this.connect();
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = timeoutMs > 0
+        ? setTimeout(() => {
+            if (this.pending.delete(id)) {
+              reject(new Error(`mac-cua rpc '${method}' timed out after ${timeoutMs}ms`));
+            }
+          }, timeoutMs)
+        : null;
+      const wrap = (fn) => (v) => { if (timer) clearTimeout(timer); fn(v); };
+      this.pending.set(id, { resolve: wrap(resolve), reject: wrap(reject) });
       this.sock.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     });
   }

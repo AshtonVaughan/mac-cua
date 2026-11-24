@@ -18,7 +18,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sdk" / "python"))
 from mac_cua import MacCUA  # noqa: E402
 
-client = MacCUA(auto_start=True)
+client: MacCUA | None = None
+
+
+def _client() -> MacCUA:
+    """Create the daemon client on first use — importing this module (or an
+    MCP host scanning it) must not spawn the daemon."""
+    global client
+    if client is None:
+        client = MacCUA(auto_start=True)
+    return client
 
 TOOLS = [
     {
@@ -191,6 +200,19 @@ TOOLS = [
         },
     },
     {
+        "name": "cua_screenshot",
+        "description": "Capture a PNG screenshot of the screen or a specific app window.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"app": {"type": "string"}, "window_id": {"type": "integer"}},
+        },
+    },
+    {
+        "name": "cua_clear_cache",
+        "description": "Clear the daemon's cached screen crops/tiles and state baseline — use when captures seem stale.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "cua_batch",
         "description": "Execute a speculative sequence of actions (click, type, key, drag, scroll, sleep, assert_app, wait_for_change) in a single round-trip. Aborts automatically on kill switch or human mouse override.",
         "inputSchema": {
@@ -300,6 +322,8 @@ TOOL_TO_RPC = {
     "cua_clipboard": "clipboard",
     "cua_wait_for_change": "wait_for_change",
     "cua_batch": "batch",
+    "cua_screenshot": "screenshot",
+    "cua_clear_cache": "clear_cache",
 }
 
 
@@ -359,38 +383,41 @@ def dispatch(name: str, args: dict):
     if name == "cua_teach_icon":
         act = args.get("action", "teach")
         if act == "list":
-            return client.rpc("list_custom_icons")
+            return _client().rpc("list_custom_icons")
         if act == "delete":
-            return client.rpc("delete_custom_icon", {k: v for k, v in args.items() if k in ("id", "label")})
-        return client.rpc("teach_icon", {k: v for k, v in args.items() if k != "action"})
+            return _client().rpc("delete_custom_icon", {k: v for k, v in args.items() if k in ("id", "label")})
+        return _client().rpc("teach_icon", {k: v for k, v in args.items() if k != "action"})
     if name == "cua_record":
         act = args.get("action", "status")
         if act == "start":
-            return client.rpc("record_start", {"task": args.get("task", "demo"), "include_images": bool(args.get("include_images", False))})
+            return _client().rpc("record_start", {"task": args.get("task", "demo"), "include_images": bool(args.get("include_images", False))})
         if act == "stop":
-            return client.rpc("record_stop")
+            return _client().rpc("record_stop")
         if act == "list":
-            return client.rpc("record_list")
-        return client.rpc("record_status")
+            return _client().rpc("record_list")
+        return _client().rpc("record_status")
     if name == "cua_kill_switch":
         act = args.get("action", "status")
         if act == "trip":
-            return client.rpc("trigger_kill_switch", {"reason": args.get("reason", "MCP trigger")})
+            return _client().rpc("trigger_kill_switch", {"reason": args.get("reason", "MCP trigger")})
         if act == "reset":
-            return client.rpc("reset_kill_switch")
-        return client.rpc("status").get("kill_switch", {})
+            return _client().rpc("reset_kill_switch")
+        return _client().rpc("status").get("kill_switch", {})
     if name == "cua_mouse_hold":
         method = "mouse_down" if args.get("state") == "down" else "mouse_up"
-        return client.rpc(method, {k: v for k, v in args.items() if k != "state"})
+        return _client().rpc(method, {k: v for k, v in args.items() if k != "state"})
     if name == "cua_key":
         st = args.get("state", "press")
-        if st == "down":
-            return client.rpc("key_down", {"key": args["combo"]})
-        if st == "up":
-            return client.rpc("key_up", {"key": args["combo"]})
-        return client.rpc("key", {"combo": args["combo"]})
+        if st in ("down", "up"):
+            # key_down/key_up take a single key name + modifier list — a
+            # combo string like "cmd+c" is not a valid key. Split it so
+            # held-modifier workflows (hold shift, press keys) work.
+            parts = [p for p in str(args["combo"]).split("+") if p]
+            key = parts[-1] if parts else args["combo"]
+            return _client().rpc(f"key_{st}", {"key": key, "modifiers": parts[:-1]})
+        return _client().rpc("key", {"combo": args["combo"]})
     if name in TOOL_TO_RPC:
-        return client.rpc(TOOL_TO_RPC[name], args)
+        return _client().rpc(TOOL_TO_RPC[name], args)
     raise RuntimeError(f"Unknown tool: {name}")
 
 
@@ -443,7 +470,7 @@ def main() -> int:
             reply(mid, {
                 "protocolVersion": params.get("protocolVersion", "2024-11-05"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "mac-cua", "version": "1.1.0"},
+                "serverInfo": {"name": "mac-cua", "version": "1.2.0"},
             })
         elif method in ("initialized", "notifications/initialized"):
             pass

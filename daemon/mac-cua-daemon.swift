@@ -3504,10 +3504,17 @@ func runSocketServer(socketPath: String, engine: ANEFuseEngine) throws {
             defer { close(clientFD) }
             let fh = FileHandle(fileDescriptor: clientFD, closeOnDealloc: false)
             var buffer = Data()
+            var oversized = false
             while true {
                 let chunk = fh.availableData
                 if chunk.isEmpty { break }
                 buffer.append(chunk)
+                // Reject unbounded requests: a buggy or hostile client
+                // shouldn't be able to exhaust daemon memory with a giant line.
+                if buffer.count > 1_048_576 {
+                    oversized = true
+                    break
+                }
                 while let nl = buffer.firstIndex(of: 0x0A) {
                     let lineData = buffer.subdata(in: 0..<nl)
                     buffer.removeSubrange(0...nl)
@@ -3529,7 +3536,7 @@ func runSocketServer(socketPath: String, engine: ANEFuseEngine) throws {
                                 respObj["result"] = ["shutdown": true]
                                 let out = try JSONSerialization.data(withJSONObject: respObj) + Data([0x0A])
                                 fh.write(out)
-                                shouldRun = false
+                                lock.lock(); shouldRun = false; lock.unlock()
                                 close(srvFD)
                                 unlink(socketPath)
                                 exit(0)

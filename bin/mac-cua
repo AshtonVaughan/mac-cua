@@ -27,7 +27,8 @@ def usage() -> None:
         "  train [args...]                  (MLX behavioral-cloning trainer)\n"
         "  run-policy [args...]             (Live MLX policy executor)\n"
         "  service install|uninstall|status (macOS launchd auto-start)\n"
-        "  mcp-config | mcp-install         (Print or install MCP config in OMP/Claude/Cursor)"
+        "  mcp-config | mcp-install         (Print or install MCP config in OMP/Claude/Cursor)\n"
+        "  doctor                           (Diagnose setup: daemon, permissions, models, keys)"
     )
 
 
@@ -95,6 +96,48 @@ def main() -> int:
         print(json.dumps(mac.status(), indent=2))
         mac.close()
         return 0
+    if cmd == "doctor":
+        import os
+        checks = []
+
+        def check(name: str, ok, detail: str = "") -> None:
+            checks.append({"name": name, "ok": ok, "detail": detail})
+
+        daemon_bin = PROJ / "bin" / "mac-cua-daemon"
+        check("daemon_binary", daemon_bin.is_file(),
+              "run scripts/build.sh to build" if not daemon_bin.is_file() else "")
+        check("venv", VENV_PY.is_file(), str(VENV_PY))
+        socket_path = os.environ.get("MAC_CUA_SOCKET", "/tmp/mac-cua.sock")
+        mac = MacCUA(socket_path=socket_path, auto_start=False)
+        daemon_up = False
+        try:
+            daemon_up = bool(mac.ping())
+        except Exception:
+            daemon_up = False
+        check("daemon_running", daemon_up, "`mac-cua start` to launch")
+        if daemon_up:
+            try:
+                st = mac.status()
+                check("daemon_status", True, f"pid={st.get('pid')}")
+            except Exception as e:
+                check("daemon_status", False, str(e))
+        try:
+            import Quartz  # type: ignore
+            check("accessibility", bool(Quartz.AXIsProcessTrusted()),
+                  "System Settings > Privacy > Accessibility: grant your terminal/host")
+        except Exception:
+            check("accessibility", "skip", "Quartz bindings unavailable")
+        check("screen_capture", "skip",
+              "grant Screen Recording permission if captures come back blank")
+        models_dir = PROJ / "models" / "artifacts"
+        missing = [m for m in ("siglip_encoder.mlmodelc", "detector.mlmodelc")
+                   if not (models_dir / m).exists()]
+        check("models", not missing, ("missing: " + ", ".join(missing)) if missing else str(models_dir))
+        check("llm_key", bool(os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")),
+              "needed for `mac-cua agent` cloud pilots; local policy needs no key")
+        ok_all = all(c["ok"] is True or c["ok"] == "skip" for c in checks)
+        print(json.dumps({"ok": ok_all, "checks": checks}, indent=2))
+        return 0 if ok_all else 1
     if cmd == "stop":
         import os, signal, time
         socket_path = os.environ.get("MAC_CUA_SOCKET", "/tmp/mac-cua.sock")
