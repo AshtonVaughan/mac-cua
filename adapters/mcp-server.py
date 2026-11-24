@@ -277,6 +277,8 @@ TOOLS = [
     },
 ]
 
+_task_lock = threading.Lock()
+
 TOOL_TO_RPC = {
     "cua_status": "status",
     "cua_observe": "observe",
@@ -312,17 +314,26 @@ def dispatch(name: str, args: dict):
                 return {"error": "status_file must be under ~/.mac-cua or the system temp dir"}
             status_path = p
 
-        return run_agent_task(
-            str(args["goal"]),
-            provider=str(args.get("provider") or "auto"),
-            model=args.get("model"),
-            mode=str(args.get("mode") or "fast"),
-            max_steps=max(1, min(100, int(args.get("max_steps", 25)))),
-            vision=bool(args.get("vision", False)),
-            status_file=status_path,
-            verify_done=not args.get("no_verify", False),
-            reflect=not args.get("no_reflect", False),
-        )
+        # Two pilots at once would fight over the shared refCache and the
+        # physical cursor — each can remap the other's @uN refs mid-flight.
+        # Fail fast instead of silently targeting the wrong control.
+        if not _task_lock.acquire(blocking=False):
+            return {"error": "a pilot task is already running; wait for it or trip the kill switch"}
+
+        try:
+            return run_agent_task(
+                str(args["goal"]),
+                provider=str(args.get("provider") or "auto"),
+                model=args.get("model"),
+                mode=str(args.get("mode") or "fast"),
+                max_steps=max(1, min(100, int(args.get("max_steps", 25)))),
+                vision=bool(args.get("vision", False)),
+                status_file=status_path,
+                verify_done=not args.get("no_verify", False),
+                reflect=not args.get("no_reflect", False),
+            )
+        finally:
+            _task_lock.release()
     if name == "cua_teach_icon":
         act = args.get("action", "teach")
         if act == "list":
