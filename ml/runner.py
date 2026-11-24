@@ -135,7 +135,11 @@ class MacCUAPolicyRunner:
                     write_status(True)
                     break
 
-                if not dry_run and pred["action_conf"] >= min_conf:
+                if not dry_run:
+                    if pred["action_conf"] < min_conf:
+                        stop_reason = f"low_confidence: {pred['action_conf']} < {min_conf} on '{pred['type']}'"
+                        trace.append({"step": step, "obs_ms": obs_ms, **pred, "exec": {"skipped": True}})
+                        break
                     try:
                         t = pred["type"]
                         if t == "click":
@@ -146,8 +150,8 @@ class MacCUAPolicyRunner:
                             exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], clicks=2, use_ax=False)
                         elif t == "scroll":
                             exec_res = mac.scroll(dy=pred["scroll_dy"])
-                        elif t == "key" and pred["key"] != "<none>":
-                            exec_res = mac.key(pred["key"])
+                        elif t == "key":
+                            exec_res = mac.key(pred["key"]) if pred["key"] != "<none>" else {"skipped": "key action with <none> token"}
                     except MacCUAError as exc:
                         stop_reason = f"actuation_error: {exc}"
                         trace.append({"step": step, "obs_ms": obs_ms, **pred, "error": str(exc)})
@@ -163,7 +167,7 @@ class MacCUAPolicyRunner:
 
         write_status(False, stop_reason)
         return {
-            "ok": True,
+            "ok": stop_reason == "policy_done" or dry_run,
             "model": self.model_dir.name,
             "dry_run": dry_run,
             "steps": len(trace),
