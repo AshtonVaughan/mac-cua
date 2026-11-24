@@ -503,7 +503,7 @@ final class LiveAXTracker: @unchecked Sendable {
                 tracker.onAXPush()
             }
             guard AXObserverCreate(pid, cb, &obs) == .success, let newObs = obs else { return }
-            let appEl = AXUIElementCreateApplication(pid)
+            let appEl = axAppElement(pid)
             let refcon = Unmanaged.passUnretained(self).toOpaque()
             let notifs = [
                 kAXFocusedUIElementChangedNotification,
@@ -921,9 +921,14 @@ final class KillSwitchMonitor: @unchecked Sendable {
                 trip(reason: "hotkey Ctrl+Opt+Cmd+Esc")
                 return
             }
-        } else if type == .mouseMoved {
+        } else if type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged {
             lock.lock()
-            let active = batchRunning
+            // Override detection once required an active batch — a human
+            // grabbing the mouse between two batch-of-one ops (the pilot's
+            // recorded-batch path) or during a long move/drag fell through.
+            // Any recent synthetic actuation now counts, and every synthetic
+            // step updates lastSyntheticPt so our own events can't self-trip.
+            let active = batchRunning || (now - lastSyntheticActionTs) < 2000
             let target = lastSyntheticPt
             let ts = lastSyntheticTs
             lock.unlock()
@@ -931,7 +936,7 @@ final class KillSwitchMonitor: @unchecked Sendable {
                 let loc = event.location
                 let dist = hypot(loc.x - tgt.x, loc.y - tgt.y)
                 if dist > 280 {
-                    trip(reason: "human mouse override (moved \(Int(dist))px during batch)")
+                    trip(reason: "human mouse override (moved \(Int(dist))px during actuation)")
                 }
             }
             return
@@ -997,7 +1002,13 @@ final class KillSwitchMonitor: @unchecked Sendable {
             (1 << CGEventType.mouseMoved.rawValue) |
             (1 << CGEventType.leftMouseDown.rawValue) |
             (1 << CGEventType.rightMouseDown.rawValue) |
-            (1 << CGEventType.scrollWheel.rawValue)
+            (1 << CGEventType.scrollWheel.rawValue) |
+            (1 << CGEventType.leftMouseDragged.rawValue) |
+            (1 << CGEventType.rightMouseDragged.rawValue) |
+            (1 << CGEventType.leftMouseUp.rawValue) |
+            (1 << CGEventType.rightMouseUp.rawValue) |
+            (1 << CGEventType.otherMouseDown.rawValue) |
+            (1 << CGEventType.otherMouseUp.rawValue)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
         let cb: CGEventTapCallBack = { _, type, event, refcon in
             if let refcon = refcon {
@@ -1112,6 +1123,16 @@ func captureScreenSCK(appQuery: String? = nil, windowId: Int? = nil, displayInde
 
 // MARK: - Accessibility (AXUIElement)
 
+// A hung/beachballing app blocks AX attribute fetches for the system default
+// (~6s) each — and every fetch runs under the daemon's global lock, so one
+// stuck app freezes ALL clients. Cap per-message wait so a wedged app degrades
+// to missing elements instead of a dead daemon.
+func axAppElement(_ pid: Int32) -> AXUIElement {
+    let el = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(el, 0.5)
+    return el
+}
+
 func axCopyAttr(_ el: AXUIElement, _ attr: String) -> AnyObject? {
     var value: CFTypeRef?
     let err = AXUIElementCopyAttributeValue(el, attr as CFString, &value)
@@ -1184,7 +1205,7 @@ func findApp(query: String?, pidArg: Int32? = nil) -> NSRunningApplication? {
 }
 
 func walkAXPath(pid: Int32, pathStr: String) -> AXUIElement? {
-    var current = AXUIElementCreateApplication(pid)
+    var current = axAppElement(pid)
     let trimmed = pathStr.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { return current }
     for part in trimmed.split(separator: ".") {
@@ -1902,7 +1923,7 @@ final class ANEFuseEngine: @unchecked Sendable {
         if let cached = axTracker.getCached(pid: pid, bounds: bounds) {
             return (cached, true)
         }
-        let root = AXUIElementCreateApplication(pid)
+        let root = axAppElement(pid)
         let interactiveRoles: Set<String> = [
             "AXButton", "AXLink", "AXTextField", "AXTextArea", "AXSecureTextField",
             "AXSearchField", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXComboBox",
@@ -2657,7 +2678,9 @@ func currentCursorCGPoint() -> CGPoint {
     return ev?.location ?? .zero
 }
 
-func smoothMoveTo(_ target: CGPoint, durationMs: Int) {
+// Returns false when the kill switch tripped mid-move so callers abort
+// before pressing/dragging — a smooth move is no longer uninterruptible.
+func smoothMoveTo(_ target: CGPoint, durationMs: Int, killSwitch: KillSwitchMonitor? = nil) -> Bool {
     let start = currentCursorCGPoint()
     let steps = max(4, min(60, durationMs / 8))
     // Gentle cubic Bezier curve with slight arc for human-like motion
@@ -2666,13 +2689,20 @@ func smoothMoveTo(_ target: CGPoint, durationMs: Int) {
     let cp2 = CGPoint(x: start.x + dx * 0.66 + dy * 0.04, y: start.y + dy * 0.66 - dx * 0.04)
     let sleepUs = UInt32(max(2000, (durationMs * 1000) / steps))
     for i in 1...steps {
+        if i % 5 == 0, let ks = killSwitch, ks.isTripped().0 { return false }
         let t = CGFloat(i) / CGFloat(steps)
         let u = 1.0 - t
         let x = u*u*u*start.x + 3*u*u*t*cp1.x + 3*u*t*t*cp2.x + t*t*t*target.x
         let y = u*u*u*start.y + 3*u*u*t*cp1.y + 3*u*t*t*cp2.y + t*t*t*target.y
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)?.post(tap: .cghidEventTap)
+        let pt = CGPoint(x: x, y: y)
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        // Track each synthetic step so the human-override check compares real
+        // mouse moves against the LATEST synthetic position — this is what
+        // lets the check run outside batch mode without self-tripping.
+        killSwitch?.noteSyntheticPoint(pt)
         usleep(sleepUs)
     }
+    return true
 }
 
 func resolvePoint(
@@ -2742,7 +2772,9 @@ func performRawClick(pt: CGPoint, ent: UIEntity?, params: [String: Any], engine:
     }
     engine.killSwitch.noteSyntheticPoint(pt)
     if (params["smooth"] as? Bool) == true {
-        smoothMoveTo(pt, durationMs: (params["duration_ms"] as? Int) ?? 150)
+        if !smoothMoveTo(pt, durationMs: (params["duration_ms"] as? Int) ?? 150, killSwitch: engine.killSwitch) {
+            return ["ok": false, "error": "kill switch tripped during pointer move", "kill_switch": true]
+        }
     } else {
         CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
         usleep(18_000)
@@ -2830,6 +2862,9 @@ func pollStateDelta(baseline: (emb: [Float], localPatch: [UInt8]), baselineAxEve
     while true {
         usleep(55_000)
         var done = false
+        // A human who grabs the kill switch mid-poll must abort the verify
+        // immediately, not after settleMs elapses.
+        if engine.killSwitch.isTripped().0 { break }
         autoreleasepool {
             if engine.axTracker.pushEventCount > baselineAxEvents {
                 axChanged = true
@@ -3020,7 +3055,9 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         _ = try checkFrontmostPolicy()
         let (pt, _) = try resolvePoint(params, engine: engine)
         if (params["smooth"] as? Bool) == true {
-            smoothMoveTo(pt, durationMs: (params["duration_ms"] as? Int) ?? 180)
+            if !smoothMoveTo(pt, durationMs: (params["duration_ms"] as? Int) ?? 180, killSwitch: engine.killSwitch) {
+                return ["ok": false, "error": "kill switch tripped during pointer move", "kill_switch": true]
+            }
         } else {
             CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
         }
@@ -3195,9 +3232,14 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         usleep(25_000)
         let sleepUs = UInt32((durMs * 1000) / steps)
         for i in 1...steps {
+            if i % 5 == 0, engine.killSwitch.isTripped().0 {
+                CGEvent(mouseEventSource: nil, mouseType: upT, mouseCursorPosition: p2, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
+                return ["ok": false, "error": "kill switch tripped during drag", "kill_switch": true, "partial": true]
+            }
             let t = CGFloat(i) / CGFloat(steps)
             let cur = CGPoint(x: p1.x + (p2.x - p1.x) * t, y: p1.y + (p2.y - p1.y) * t)
             CGEvent(mouseEventSource: nil, mouseType: dragT, mouseCursorPosition: cur, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
+            engine.killSwitch.noteSyntheticPoint(cur)
             usleep(sleepUs)
         }
         CGEvent(mouseEventSource: nil, mouseType: upT, mouseCursorPosition: p2, mouseButton: cgBtn)?.post(tap: .cghidEventTap)
@@ -3247,7 +3289,14 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
         }
         let delayMs = max(0, min(80, (params["delay_ms"] as? Int) ?? 6))
         let jitterMs = max(0, min(40, (params["jitter_ms"] as? Int) ?? 0))
+        var charsSent = 0
         for ch in text {
+            charsSent += 1
+            // Long types stay interruptible: a human grabbing the kill
+            // switch mid-string aborts instead of typing over them.
+            if charsSent % 10 == 0, engine.killSwitch.isTripped().0 {
+                return ["ok": false, "error": "kill switch tripped during type", "kill_switch": true, "chars_sent": charsSent - 1]
+            }
             let lower = String(ch).lowercased()
             var vkey: CGKeyCode = 0
             var flags: CGEventFlags = []
