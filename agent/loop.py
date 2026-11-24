@@ -631,22 +631,27 @@ def run_agent_task(
             exec_res: Any = {}
             try:
                 if atype == "done":
-                    # Independent verification before accepting completion.
-                    if verify_done and mock_plan is None and verify_rejections < 2:
+                    # Independent verification before accepting completion —
+                    # EVERY done is checked; the agent cannot exhaust the
+                    # verifier into accepting a false completion.
+                    if verify_done and mock_plan is None:
                         try:
-                            obs2 = mac.observe(mode="fast")
+                            obs2 = mac.observe(mode="fast", save_screenshot=str(shot_path) if vision else None)
                             clip = ""
                             try:
                                 if task_touched_clipboard(trace, goal):
                                     clip = mac.clipboard_get()
                             except Exception:
                                 clip = ""
+                            v_img: str | None = None
+                            if vision and shot_path.is_file():
+                                v_img = base64.b64encode(shot_path.read_bytes()).decode("ascii")
                             raw_v = llm(
                                 [{"role": "user", "content":
                                     f"Goal: {goal}\n\nAgent's recent actions:\n{compact_trace(trace, 8)}\n\nClipboard contents: {clip[:200]!r}\n\nCurrent desktop observation:\n{format_scene_graph(obs2)}"}],
-                                system_prompt=VERIFIER_PROMPT)
+                                system_prompt=VERIFIER_PROMPT, image_b64=v_img)
                             verdict = extract_json_action(raw_v)
-                            if verdict.get("complete"):
+                            if verdict.get("complete") is True:
                                 summary = str(act.get("summary") or thought or "Task complete.")
                                 stop_reason = "done_verified"
                                 trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": {"done": True, "verified": True}})
@@ -654,11 +659,15 @@ def run_agent_task(
                                 break
                             reason = str(verdict.get("reason") or "goal not yet satisfied")
                             verify_rejections += 1
+                            trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": {"done_rejected": True, "reason": reason}})
+                            if verify_rejections >= 3:
+                                stop_reason = "verifier_rejected"
+                                write_status(True)
+                                break
                             history_msgs.append({"role": "user", "content": f"Step {step + 1} App={obs.get('app')} Zoom={used_zoom} Count={obs.get('count')}"})
                             history_msgs.append({"role": "assistant", "content": raw_reply})
                             history_msgs.append({"role": "user", "content":
                                 f"VERIFIER REJECTED your done: {reason}. Continue working — do not claim done again until this is actually fixed."})
-                            trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": {"done_rejected": True, "reason": reason}})
                             write_status(True)
                             continue
                         except Exception:
