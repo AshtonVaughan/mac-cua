@@ -46,7 +46,11 @@ def format_key_token(action: dict[str, Any]) -> str:
     if not kname:
         ch = str(action.get("char") or "").strip().lower()
         kname = ch if ch else "unknown"
-    mods = [str(m).lower() for m in (action.get("modifiers") or []) if str(m).lower() != "shift" or len(kname) > 1]
+    mods = [str(m).lower() for m in (action.get("modifiers") or [])]
+    # A bare shift+char is just the uppercase form of the same key — dedup it.
+    # But as part of a real combo (cmd+shift+z = Redo) shift is semantic.
+    if len(mods) == 1 and mods[0] == "shift" and len(kname) == 1:
+        mods = []
     if mods:
         return "+".join(mods + [kname])
     return kname
