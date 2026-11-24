@@ -1460,6 +1460,15 @@ final class ANEFuseEngine: @unchecked Sendable {
     // concurrent observe can never silently remap u5 onto a different control.
     var refIdByKey: [String: Int] = [:]
     var refSeq: Int = 0
+    // refIdByKey/refCache/refSeenFrame are touched from the socket queue
+    // (observe/resolvePoint/teachIcon) AND the recorder queue
+    // (buildRecordedStep) — all access goes through refLock.
+    let refLock = NSLock()
+    // Frame of the last refCache refresh that saw each ref, and the frame of
+    // the last full-screen observe. A ref not re-seen by the latest full
+    // observe resolves to 410 instead of clicking a ghost.
+    var refSeenFrame: [String: Int] = [:]
+    var refCacheFullFrame: Int = 0
     var frameSeq: Int = 0
     var lastFrameMs: Double = 0
     let startTime = Date()
@@ -1477,12 +1486,15 @@ final class ANEFuseEngine: @unchecked Sendable {
             let r = e.normRect
             key = "\(e.source)|\(e.role)|\(e.label)|\(q(r.origin.x)),\(q(r.origin.y)),\(q(r.width)),\(q(r.height))"
         }
+        refLock.lock()
+        defer { refLock.unlock() }
         if let n = refIdByKey[key] { return n }
         if refIdByKey.count > 20_000 {
             // Bound memory in long-lived sessions: drop the whole map. Old
             // refs then 404 instead of silently targeting the wrong control.
             refIdByKey.removeAll(keepingCapacity: true)
             refCache.removeAll(keepingCapacity: true)
+            refSeenFrame.removeAll(keepingCapacity: true)
         }
         refSeq += 1
         refIdByKey[key] = refSeq
@@ -1631,8 +1643,15 @@ final class ANEFuseEngine: @unchecked Sendable {
         var logicalRect: CGRect? = nil
         if let rawRef = params["ref"] as? String, !rawRef.isEmpty {
             let clean = rawRef.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "^@", with: "", options: .regularExpression)
-            guard let ent = refCache[clean] else {
+            refLock.lock()
+            let entOpt = refCache[clean]
+            let entStale = (refSeenFrame[clean] ?? 0) < refCacheFullFrame
+            refLock.unlock()
+            guard let ent = entOpt else {
                 throw NSError(domain: "MacCUA", code: 404, userInfo: [NSLocalizedDescriptionKey: "Ref '@\(clean)' not found — run observe first"])
+            }
+            if entStale {
+                throw NSError(domain: "MacCUA", code: 410, userInfo: [NSLocalizedDescriptionKey: "Ref '@\(clean)' target is no longer on screen — re-observe for a fresh ref"])
             }
             logicalRect = ent.screenRect
         } else if let cellStr = params["cell"] as? String, !cellStr.isEmpty {
@@ -2542,6 +2561,9 @@ final class ANEFuseEngine: @unchecked Sendable {
         // Assign stable refs (@u1..@uN — persistent per element, never reused),
         // symbolic grid cell + continuous sub-cell (dx, dy), refresh refCache.
         frameSeq += 1
+        if (appQuery ?? "").isEmpty && windowId == nil {
+            refCacheFullFrame = frameSeq
+        }
         var elemDicts: [[String: Any]] = []
         elemDicts.reserveCapacity(fused.count)
         let activeCols = activeZoomCell != nil ? effMicro : effCols
@@ -2570,7 +2592,10 @@ final class ANEFuseEngine: @unchecked Sendable {
                 fused[i].cellDx = loc.dx
                 fused[i].cellDy = loc.dy
             }
+            refLock.lock()
             refCache[fused[i].ref] = fused[i]
+            refSeenFrame[fused[i].ref] = frameSeq
+            refLock.unlock()
             elemDicts.append(fused[i].toDict(includeEmbedding: includeEmbeddings))
 
             if includeGridTensor {
@@ -2748,8 +2773,18 @@ func resolvePoint(
 ) throws -> (CGPoint, UIEntity?) {
     if let rawRef = params[refKey] as? String, !rawRef.isEmpty {
         let clean = rawRef.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "^@", with: "", options: .regularExpression)
-        guard let ent = engine.refCache[clean] else {
+        engine.refLock.lock()
+        let entOpt = engine.refCache[clean]
+        let entStale = (engine.refSeenFrame[clean] ?? 0) < engine.refCacheFullFrame
+        engine.refLock.unlock()
+        guard let ent = entOpt else {
             throw NSError(domain: "MacCUA", code: 404, userInfo: [NSLocalizedDescriptionKey: "Ref '@\(clean)' not found — run observe first"])
+        }
+        if entStale {
+            // Ghost guard: the element vanished from the latest full observe
+            // (e.g. its dialog closed). Its last-known position may now be a
+            // different control, so refuse rather than misclick it.
+            throw NSError(domain: "MacCUA", code: 410, userInfo: [NSLocalizedDescriptionKey: "Ref '@\(clean)' target is no longer on screen — re-observe for a fresh ref"])
         }
         return (CGPoint(x: ent.screenRect.midX, y: ent.screenRect.midY), ent)
     }
