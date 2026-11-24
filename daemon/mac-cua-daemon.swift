@@ -1473,6 +1473,22 @@ final class ANEFuseEngine: @unchecked Sendable {
     // AX staleness needs a per-pid watermark — otherwise switching focus would
     // falsely expire every background app's AX refs.
     var refCacheAxFrameByPid: [Int32: Int] = [:]
+
+    /// Would this ref still resolve right now — known AND fresh under its
+    /// coverage watermark? wait_for uses this instead of element membership
+    /// because an observe only covers the frontmost app's AX tree: a
+    /// background app's open dialog is absent from every element list yet
+    /// still resolvable.
+    func refResolvable(_ clean: String) -> Bool {
+        refLock.lock()
+        defer { refLock.unlock() }
+        guard let ent = refCache[clean] else { return false }
+        let seen = refSeenFrame[clean] ?? -1
+        let wm = (ent.source == "ax" && ent.pid != nil)
+            ? (refCacheAxFrameByPid[ent.pid!] ?? 0)
+            : refCacheFullFrame
+        return seen < 0 || seen >= wm
+    }
     // Snapshot of the last full observe's ref->rect map for frame diffs.
     var prevElemRects: [String: CGRect] = [:]
     var frameSeq: Int = 0
@@ -3593,11 +3609,15 @@ func handleAction(_ method: String, _ params: [String: Any], engine: ANEFuseEngi
             let obs = try engine.observe(["mode": "fast", "classify_icons": true, "include_state_hash": false])
             let elems = (obs["elements"] as? [[String: Any]]) ?? []
             var met = true
+            // ref_gone/ref_present mean "would this ref resolve now" — the
+            // same staleness rule clicks use. Element-list membership is
+            // wrong: the poll covers only the frontmost app's AX tree, so a
+            // background app's open dialog would falsely report 'gone'.
             if let want = wantRefGone {
-                met = met && !elems.contains { (($0["ref"] as? String) ?? "") == want }
+                met = met && !engine.refResolvable(want)
             }
             if let want = wantRefPresent {
-                met = met && elems.contains { (($0["ref"] as? String) ?? "") == want }
+                met = met && engine.refResolvable(want)
             }
             if let want = wantText, !want.isEmpty {
                 met = met && elems.contains { e in
