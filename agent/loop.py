@@ -805,7 +805,12 @@ def run_agent_task(
                 error_streak += 1
             else:
                 error_streak = 0
-            prev_action_changed = result_indicates_change(exec_res)
+            prev_action_changed = result_indicates_change(exec_res) or (
+                # A successful teach_icon persists state without a visible
+                # screen change — it IS progress, so it must reset the streak.
+                atype == "teach_icon" and isinstance(exec_res, dict)
+                and exec_res.get("ok") is True and not exec_res.get("error")
+            )
 
             trace.append({"step": step + 1, "zoom": used_zoom, "obs_ms": obs_ms, "llm_ms": llm_ms, "thought": thought, "action": act, "result": exec_res})
             history_msgs.append({"role": "user", "content": f"Step {step + 1} App={obs.get('app')} Zoom={used_zoom} Count={obs.get('count')}"})
