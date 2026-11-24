@@ -39,8 +39,12 @@ class MicUnavailable(Exception):
     """The microphone could not be opened — a fatal condition, not silence."""
 
 
-_YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "affirmative"}
-_YES_PHRASES = ("go ahead", "do it", "run it", "go for it", "sounds good", "looks good")
+# Affirmative cues for the dual-gate: kept to words that can't plausibly
+# appear in a refusal or in injected prose (no "approve"/"proceed"/"right").
+_YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "affirmative",
+              "absolutely", "certainly", "definitely", "alright"}
+_YES_PHRASES = ("go ahead", "do it", "run it", "go for it", "sounds good", "looks good",
+                "please proceed", "why not", "of course", "be my guest", "let's do", "lets do")
 # Strong refusals for the offline fallback.
 _NO_STRONG = {"no", "nope", "nah", "cancel", "never", "negative", "don't", "dont", "not"}
 # Offline-only veto adds "stop": with no model available we can't tell
