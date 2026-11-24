@@ -107,6 +107,7 @@ class MacCUAPolicyRunner:
         min_conf: float = 0.25,
         app: str | None = None,
         status_file: Path | None = None,
+        chunk: int = 1,
     ) -> dict[str, Any]:
         min_interval = 1.0 / max(0.5, max_fps)
         trace: list[dict[str, Any]] = []
@@ -127,6 +128,7 @@ class MacCUAPolicyRunner:
 
         write_status(True)
         prev_action: dict[str, Any] | None = None
+        step = 0
         with MacCUA(auto_start=True) as mac:
             if app:
                 try:
@@ -139,9 +141,9 @@ class MacCUAPolicyRunner:
                             "error": f"could not focus app {app!r}: {fr.get('error', '')}",
                             "trace": trace, "stop_reason": "focus_failed"}
                 time.sleep(0.5)
-            for step in range(max_steps):
+            while step < max_steps:
                 t_loop = time.perf_counter()
-                # Check hardware kill switch before every single step
+                # Check hardware kill switch before every observation round
                 ks = mac.status().get("kill_switch") or {}
                 if ks.get("tripped"):
                     stop_reason = f"kill_switch: {ks.get('reason', '')}"
@@ -156,46 +158,81 @@ class MacCUAPolicyRunner:
                     include_embeddings=True,
                     include_grid_tensor=True,
                 )
-                pred = self.predict(obs, prev_action, step / max(1, max_steps))
                 obs_ms = obs.get("timings_ms", {}).get("total", 0)
-                exec_res: Any = {"dry_run": True}
 
-                if pred["type"] == "done":
-                    stop_reason = "policy_done"
-                    trace.append({"step": step, "obs_ms": obs_ms, **pred, "exec": {"done": True}})
+                # Action chunking (#25): the policy's prev_ctx recurrence lets
+                # it roll out up to `chunk` actions from ONE observation,
+                # cutting observe round-trips ~4x on predictable stretches.
+                # A conf drop mid-chunk just ends the chunk early and
+                # re-observes — it is only fatal at a chunk's first action.
+                broke_chunk = False
+                for j in range(max(1, chunk)):
+                    if step >= max_steps:
+                        break
+                    pred = self.predict(obs, prev_action, step / max(1, max_steps))
+                    exec_res: Any = {"dry_run": True}
+
+                    if pred["type"] == "done":
+                        stop_reason = "policy_done"
+                        trace.append({"step": step, "obs_ms": obs_ms, "chunk_i": j, **pred, "exec": {"done": True}})
+                        write_status(True)
+                        broke_chunk = True
+                        step += 1
+                        break
+
+                    if not dry_run:
+                        # not (>=) so NaN confidence can't slip through the floor.
+                        if not pred["action_conf"] >= min_conf:
+                            if j == 0:
+                                stop_reason = f"low_confidence: {pred['action_conf']} < {min_conf} on '{pred['type']}'"
+                                trace.append({"step": step, "obs_ms": obs_ms, "chunk_i": j, **pred, "exec": {"skipped": True}})
+                                broke_chunk = True
+                            else:
+                                # End the chunk early — re-observe rather than
+                                # fire a guess on a stale screen model.
+                                trace.append({"step": step, "obs_ms": obs_ms, "chunk_i": j, **pred, "exec": {"skipped": "chunk_end_low_conf"}})
+                            break
+                        try:
+                            t = pred["type"]
+                            # Plain click, not click_and_verify: the runner
+                            # re-observes each round, so a miss self-corrects
+                            # next iteration — while verify's micro-zoom retry
+                            # could click a DIFFERENT control than chosen.
+                            if t == "click":
+                                exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], use_ax=True)
+                            elif t == "right_click":
+                                exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], button="right", use_ax=True)
+                            elif t == "double_click":
+                                exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], clicks=2, use_ax=True)
+                            elif t == "scroll":
+                                exec_res = mac.scroll(dy=pred["scroll_dy"])
+                            elif t == "key":
+                                exec_res = mac.key(pred["key"]) if pred["key"] != "<none>" else {"skipped": "key action with <none> token"}
+                        except MacCUAError as exc:
+                            stop_reason = f"actuation_error: {exc}"
+                            trace.append({"step": step, "obs_ms": obs_ms, "chunk_i": j, **pred, "error": str(exc)})
+                            broke_chunk = True
+                            break
+
+                        # Kill switch between chunk members — mid-chunk the
+                        # screen is NOT re-observed, so this is the only
+                        # guard against driving on after a human grab.
+                        ks2 = mac.status().get("kill_switch") or {}
+                        if ks2.get("tripped"):
+                            stop_reason = f"kill_switch: {ks2.get('reason', '')}"
+                            trace.append({"step": step, "obs_ms": obs_ms, "chunk_i": j, **pred, "exec": exec_res})
+                            prev_action = pred
+                            step += 1
+                            broke_chunk = True
+                            break
+
+                    trace.append({"step": step, "obs_ms": obs_ms, "chunk_i": j, **pred, "exec": exec_res})
+                    prev_action = pred
+                    step += 1
                     write_status(True)
+
+                if broke_chunk and stop_reason != "max_steps":
                     break
-
-                if not dry_run:
-                    # not (>=) so NaN confidence can't slip through the floor.
-                    if not pred["action_conf"] >= min_conf:
-                        stop_reason = f"low_confidence: {pred['action_conf']} < {min_conf} on '{pred['type']}'"
-                        trace.append({"step": step, "obs_ms": obs_ms, **pred, "exec": {"skipped": True}})
-                        break
-                    try:
-                        t = pred["type"]
-                        # Plain click, not click_and_verify: the runner already
-                        # re-observes every step, so a miss self-corrects next
-                        # iteration — while verify's micro-zoom retry could
-                        # click a DIFFERENT control than the policy chose.
-                        if t == "click":
-                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], use_ax=True)
-                        elif t == "right_click":
-                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], button="right", use_ax=True)
-                        elif t == "double_click":
-                            exec_res = mac.click(cell=pred["cell"], cell_dx=pred["cell_dx"], cell_dy=pred["cell_dy"], clicks=2, use_ax=True)
-                        elif t == "scroll":
-                            exec_res = mac.scroll(dy=pred["scroll_dy"])
-                        elif t == "key":
-                            exec_res = mac.key(pred["key"]) if pred["key"] != "<none>" else {"skipped": "key action with <none> token"}
-                    except MacCUAError as exc:
-                        stop_reason = f"actuation_error: {exc}"
-                        trace.append({"step": step, "obs_ms": obs_ms, **pred, "error": str(exc)})
-                        break
-
-                trace.append({"step": step, "obs_ms": obs_ms, **pred, "exec": exec_res})
-                prev_action = pred
-                write_status(True)
 
                 elapsed = time.perf_counter() - t_loop
                 if elapsed < min_interval:
@@ -222,6 +259,7 @@ def main() -> int:
     ap.add_argument("--live", action="store_true", help="Actually execute clicks/keys (default is safe dry-run)")
     ap.add_argument("--app", default=None, help="Focus (and launch) this app before running — the context the policy was trained on")
     ap.add_argument("--task", default=None, help="Task class the model was conditioned on (e.g. calc_simple); required to steer goal-conditioned checkpoints")
+    ap.add_argument("--chunk", type=int, default=1, help="Predict up to N actions per observation using prev_ctx recurrence (faster, slightly staler state)")
     ap.add_argument("--status-file", default=None)
     args = ap.parse_args()
 
@@ -241,6 +279,7 @@ def main() -> int:
         dry_run=not args.live,
         app=args.app,
         status_file=Path(args.status_file) if args.status_file else None,
+        chunk=max(1, args.chunk),
     )
     print(json.dumps(res, indent=2))
     return 0 if res.get("ok") else 1
