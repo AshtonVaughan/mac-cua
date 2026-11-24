@@ -361,14 +361,26 @@ def dispatch(name: str, args: dict):
     raise RuntimeError(f"Unknown tool: {name}")
 
 
+_reply_lock = threading.Lock()
+
+
 def reply(mid, result=None, error=None):
     out = {"jsonrpc": "2.0", "id": mid}
     if error is not None:
         out["error"] = {"code": -32603, "message": str(error)}
     else:
         out["result"] = result
-    sys.stdout.write(json.dumps(out) + "\n")
-    sys.stdout.flush()
+    with _reply_lock:
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+
+
+def _call_tool(mid, params):
+    try:
+        res = dispatch(params.get("name", ""), params.get("arguments") or {})
+        reply(mid, {"content": [{"type": "text", "text": json.dumps(res, indent=2)}]})
+    except Exception as exc:
+        reply(mid, {"isError": True, "content": [{"type": "text", "text": json.dumps({"error": str(exc)})}]})
 
 
 def main() -> int:
@@ -396,11 +408,13 @@ def main() -> int:
         elif method == "tools/list":
             reply(mid, {"tools": TOOLS})
         elif method == "tools/call":
-            try:
-                res = dispatch(params.get("name", ""), params.get("arguments") or {})
-                reply(mid, {"content": [{"type": "text", "text": json.dumps(res, indent=2)}]})
-            except Exception as exc:
-                reply(mid, {"isError": True, "content": [{"type": "text", "text": json.dumps({"error": str(exc)})}]})
+            if params.get("name") == "cua_task":
+                # Run the (long) pilot task off the read loop so other calls —
+                # especially cua_kill_switch trip — are still serviced while a
+                # task is running. JSON-RPC replies need not preserve order.
+                threading.Thread(target=_call_tool, args=(mid, params), daemon=True).start()
+            else:
+                _call_tool(mid, params)
         elif mid is not None:
             reply(mid, error=f"unknown method {method}")
     return 0
