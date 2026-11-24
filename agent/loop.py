@@ -169,7 +169,9 @@ def task_touched_clipboard(trace: list[dict[str, Any]], goal: str) -> bool:
         results so unrelated listings (app/window names) can't match."""
         out: list[str] = []
         if isinstance(res, dict):
-            c = res.get("click")
+            if res.get("label"):  # plain click results carry the label at top level
+                out.append(str(res["label"]))
+            c = res.get("click")  # click_and_verify nests it under "click"
             if isinstance(c, dict) and c.get("label"):
                 out.append(str(c["label"]))
             for r in res.get("results") or []:
