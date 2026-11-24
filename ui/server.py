@@ -402,6 +402,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 model = str(body.get("model") or "").strip()
                 mode = str(body.get("mode") or "fast")
                 max_steps = int(body.get("max_steps") or 12)
+                timeout_s = float(body.get("timeout_s") or 300)
                 vision = bool(body.get("vision", False))
                 base_url = str(body.get("base_url") or "").strip()
                 api_key = str(body.get("api_key") or "").strip()
@@ -409,6 +410,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     sys.executable, str(PROJ_DIR / "agent" / "loop.py"),
                     goal, "--provider", provider, "--mode", mode,
                     "--max-steps", str(max_steps), "--status-file", str(AGENT_STATUS_PATH),
+                    "--timeout", str(timeout_s), "--trace-file", "/tmp/mac-cua-agent-trace.json",
                 ]
                 if model:
                     cmd += ["--model", model]
