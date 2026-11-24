@@ -133,7 +133,9 @@ def main() -> int:
             check("accessibility", "skip", "Quartz bindings unavailable")
         check("screen_capture", "skip",
               "grant Screen Recording permission if captures come back blank")
-        models_dir = PROJ / "models"
+        # The daemon honors MAC_CUA_MODELS_DIR — check the directory it will
+        # actually load from, not just the repo's.
+        models_dir = Path(os.environ.get("MAC_CUA_MODELS_DIR") or (PROJ / "models"))
         missing = [m for m in ("SigLIP2Image.mlmodelc", "OmniParserDetector.mlmodelc")
                    if not (models_dir / m).exists()]
         check("models", not missing, ("missing: " + ", ".join(missing) + " — run scripts/setup_models.sh") if missing else str(models_dir))
@@ -151,7 +153,12 @@ def main() -> int:
             pass
 
         def has_key(name: str) -> bool:
-            return bool(os.environ.get(name) or env_keys.get(name))
+            # Match load_mac_cua_env: the .env file only fills keys that are
+            # NOT already exported — an exported-but-empty key overrides the
+            # saved one and means the agent can't authenticate.
+            if name in os.environ:
+                return bool(os.environ.get(name))
+            return bool(env_keys.get(name))
 
         llm_ready = any(has_key(k) for k in (
             "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
