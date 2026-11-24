@@ -192,12 +192,6 @@ def run_dagger(*, model_dir: Path, goal: str, task: str | None, provider: str,
             expert_act: dict[str, Any] | None = None
             d_acts: list[dict[str, Any]] = []
 
-            if pred["type"] == "done":
-                stop_reason = "policy_done"
-                _record_step(recorded, {"type": "done"}, obs)
-                trace.append({"step": step, "pred": pred, "done": True})
-                break
-
             # Confident-but-wrong is the real failure mode: a policy spamming
             # the same action signature (e.g. key presses forever) never dips
             # under --conf, so a repeated action forces the expert too.
@@ -205,7 +199,14 @@ def run_dagger(*, model_dir: Path, goal: str, task: str | None, provider: str,
             recent_sigs.append(sig)
             looping = len(recent_sigs) >= 4 and len(set(recent_sigs[-4:])) == 1
 
-            if (not pred["action_conf"] >= conf or looping) and expert_calls < max_expert:
+            # An unsure 'done' is still unsure: it must clear the conf floor
+            # (or the expert's agreement) before ending the task — otherwise a
+            # policy that hallucinates completion exits with ok: true having
+            # done nothing. An expert 'done' is accepted as the completion
+            # check itself (the expert just saw the screen).
+            done_pending = pred["type"] == "done"
+            needs_expert = (not pred["action_conf"] >= conf or looping) and expert_calls < max_expert
+            if needs_expert:
                 # Low confidence / action loop — ask the expert what the right
                 # move is and label THIS state with it (DAgger's correction).
                 expert_calls += 1
@@ -221,6 +222,17 @@ def run_dagger(*, model_dir: Path, goal: str, task: str | None, provider: str,
                 recent.append(f"expert:{expert_act.get('action')}:{expert_act.get('cell') or expert_act.get('combo') or expert_act.get('text', '')[:12]}")
                 trace.append({"step": step, "pred": pred, "expert": expert_act, "exec": res,
                               "conf": pred["action_conf"]})
+            elif done_pending:
+                if not pred["action_conf"] >= conf:
+                    # Unsure done, no expert answer — ending here would claim
+                    # success on a guess; an unsure 'done' is honest failure.
+                    stop_reason = f"low_confidence_done: {pred['action_conf']} < {conf}"
+                    trace.append({"step": step, "pred": pred, "done_rejected": True})
+                    break
+                stop_reason = "policy_done"
+                _record_step(recorded, {"type": "done"}, obs)
+                trace.append({"step": step, "pred": pred, "done": True})
+                break
             else:
                 try:
                     res = _exec_policy(mac, pred)
