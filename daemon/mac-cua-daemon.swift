@@ -2646,11 +2646,11 @@ final class ANEFuseEngine: @unchecked Sendable {
             }
         }
 
-        // AX coverage is per-app: any unscoped observe with AX refreshes that
-        // app's whole AX tree, so a gone control expires for ITS app only —
-        // ax_only scans never expire OCR/icon refs, and focusing another app
-        // can't falsely expire this app's background refs.
-        if useAX && (appQuery ?? "").isEmpty {
+        // AX coverage is per-app AND only when the scan is unscoped: zoom and
+        // window_id crop `bounds`, which filters axList to the crop — treating
+        // that as full coverage would expire every off-crop control's refs.
+        // Focusing another app still can't falsely expire this app's refs.
+        if useAX && (appQuery ?? "").isEmpty && windowId == nil && (zoomCell ?? "").isEmpty {
             refLock.lock()
             for e in axList {
                 if let p = e.pid { refCacheAxFrameByPid[p] = frameSeq }
