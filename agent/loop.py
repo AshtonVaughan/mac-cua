@@ -652,10 +652,14 @@ def run_agent_task(
                             v_img: str | None = None
                             if vision and shot_path.is_file():
                                 v_img = base64.b64encode(shot_path.read_bytes()).decode("ascii")
-                            raw_v = llm(
-                                [{"role": "user", "content":
-                                    f"Goal: {goal}\n\nAgent's recent actions:\n{compact_trace(trace, 8)}\n\nClipboard contents: {clip[:200]!r}\n\nCurrent desktop observation:\n{format_scene_graph(obs2)}"}],
-                                system_prompt=VERIFIER_PROMPT, image_b64=v_img)
+                            v_msg = [{"role": "user", "content":
+                                      f"Goal: {goal}\n\nAgent's recent actions:\n{compact_trace(trace, 8)}\n\nClipboard contents: {clip[:200]!r}\n\nCurrent desktop observation:\n{format_scene_graph(obs2)}"}]
+                            try:
+                                raw_v = llm(v_msg, system_prompt=VERIFIER_PROMPT, image_b64=v_img)
+                            except Exception:
+                                if not v_img:
+                                    raise
+                                raw_v = llm(v_msg, system_prompt=VERIFIER_PROMPT)  # text-only models: retry without screenshot
                             verdict = extract_json_action(raw_v)
                             if verdict.get("complete") is True:
                                 summary = str(act.get("summary") or thought or "Task complete.")
