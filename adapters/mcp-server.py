@@ -7,9 +7,11 @@ Antigravity) and talks to the resident Swift 6 `mac-cua-daemon` over Unix socket
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sdk" / "python"))
@@ -263,6 +265,7 @@ TOOLS = [
                 "status_file": {"type": "string", "description": "Optional path for live JSON status while the task runs."},
                 "trace_file": {"type": "string", "description": "Optional path to persist the full result incl. every step's trace."},
                 "record_dir": {"type": "string", "description": "Optional dir to record the run as an MLX training episode (steps.jsonl + meta.json)."},
+                "record": {"type": "boolean", "default": False, "description": "Auto-record into ~/.mac-cua/datasets/<ts>-<slug> so the run feeds the default training corpus."},
             },
         },
     },
@@ -323,6 +326,9 @@ def dispatch(name: str, args: dict):
             status_path = checked_path("status_file")
             trace_path = checked_path("trace_file")
             record_path = checked_path("record_dir")
+            if record_path is None and args.get("record"):
+                slug = re.sub(r"[^a-z0-9]+", "-", str(args.get("goal", "")).lower())[:40].strip("-") or "task"
+                record_path = Path.home() / ".mac-cua" / "datasets" / f"{int(time.time())}-{slug}"
         except ValueError as e:
             return {"error": str(e)}
 
