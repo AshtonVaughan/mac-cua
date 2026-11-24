@@ -632,6 +632,8 @@ def run_agent_task(
     mock_plan: list[dict[str, Any]] | None = None,
     verify_done: bool = True,
     reflect: bool = True,
+    checkpoint_file: Path | None = None,
+    resume_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if provider == "auto" and not mock_plan:
         disc = discover_providers()
@@ -664,7 +666,59 @@ def run_agent_task(
     verify_rejections = 0
     verifier_errors = 0
 
+    # Checkpoint/resume: a killed or timed-out run can continue from its last
+    # step — plan, notes, trace, recent history and counters are enough since
+    # every step re-observes the screen anyway.
+    if resume_state:
+        plan = [str(p)[:120] for p in (resume_state.get("plan") or [])][:12]
+        notes = [str(n)[:200] for n in (resume_state.get("notes") or [])][-12:]
+        trace = [t for t in (resume_state.get("trace") or []) if isinstance(t, dict)]
+        history_msgs = [m for m in (resume_state.get("history_msgs") or [])
+                        if isinstance(m, dict) and "role" in m and "content" in m][-24:]
+        c = resume_state.get("counters") or {}
+        no_change_streak = int(c.get("no_change_streak", 0))
+        error_streak = int(c.get("error_streak", 0))
+        stuck_events = int(c.get("stuck_events", 0))
+        reflections = int(c.get("reflections", 0))
+        verify_rejections = int(c.get("verify_rejections", 0))
+
+    def write_checkpoint() -> None:
+        if checkpoint_file is None:
+            return
+        try:
+            # Atomic temp+rename, same contract as the status file: a resume
+            # must never load a torn checkpoint.
+            checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_fd, tmp_name = tempfile.mkstemp(
+                dir=str(checkpoint_file.parent), prefix=checkpoint_file.name + ".", suffix=".tmp")
+            try:
+                with os.fdopen(tmp_fd, "w") as f:
+                    f.write(json.dumps({
+                        "version": 1,
+                        "goal": goal,
+                        "provider": provider,
+                        "model": model,
+                        "plan": plan,
+                        "notes": notes,
+                        "trace": trace,
+                        "history_msgs": history_msgs[-24:],
+                        "counters": {
+                            "no_change_streak": no_change_streak,
+                            "error_streak": error_streak,
+                            "stuck_events": stuck_events,
+                            "reflections": reflections,
+                            "verify_rejections": verify_rejections,
+                        },
+                    }))
+                os.replace(tmp_name, checkpoint_file)
+            except Exception:
+                Path(tmp_name).unlink(missing_ok=True)
+                raise
+        except Exception:
+            pass  # checkpointing is best-effort; never kill a healthy task
+
     def write_status(running: bool, err: str = "") -> None:
+        write_checkpoint()
         if status_file is None:
             return
         try:
@@ -1296,6 +1350,8 @@ def main() -> int:
     ap.add_argument("--record-dir", default=None, help="Record the run as a Shadow Recorder episode (steps.jsonl + meta.json) for MLX training")
     ap.add_argument("--record", action="store_true", help="Auto-record into ~/.mac-cua/datasets/<ts>-<slug> so every pilot run feeds the default training corpus")
     ap.add_argument("--timeout", type=float, default=900.0, help="Wall-clock budget in seconds (0 = unlimited)")
+    ap.add_argument("--checkpoint", default=None, help="Write resumable task state to this JSON path after every step")
+    ap.add_argument("--resume", default=None, help="Resume a task from a --checkpoint file (goal optional; budget counts fresh)")
     ap.add_argument("--no-verify", action="store_true", help="Accept 'done' without independent completion verification")
     ap.add_argument("--no-reflect", action="store_true", help="Disable LLM coach calls when the loop gets stuck")
     args = ap.parse_args()
@@ -1303,8 +1359,18 @@ def main() -> int:
     if args.providers:
         print(json.dumps(discover_providers(), indent=2))
         return 0
+
+    resume_state = None
+    if args.resume:
+        try:
+            resume_state = json.loads(Path(args.resume).read_text())
+        except Exception as e:
+            print(json.dumps({"ok": False, "error": f"cannot load checkpoint {args.resume}: {e}"}))
+            return 2
+        if not args.goal:
+            args.goal = str(resume_state.get("goal") or "")
     if not args.goal:
-        ap.error("Provide a goal string (or --providers)")
+        ap.error("Provide a goal string (or --providers/--resume)")
 
     record_dir = Path(args.record_dir) if args.record_dir else None
     if args.record and record_dir is None:
@@ -1325,6 +1391,8 @@ def main() -> int:
         time_budget_s=args.timeout,
         verify_done=not args.no_verify,
         reflect=not args.no_reflect,
+        checkpoint_file=Path(args.resume or args.checkpoint) if (args.resume or args.checkpoint) else None,
+        resume_state=resume_state,
     )
     print(json.dumps(res, indent=2))
     return 0 if res.get("ok") else 1
