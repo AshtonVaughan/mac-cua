@@ -253,6 +253,12 @@ class VoiceAssistant:
             goal = str(r.get("goal") or text).strip()
             self.say("On it.")
             res = self.run_task(goal)
+            # The pilot converts SIGINT into a graceful "interrupted" result
+            # and restores the default handler — so Ctrl+C must also end the
+            # voice session, not quietly resume listening.
+            if res.get("stop_reason") == "interrupted":
+                self.say("Stopped.")
+                return False
             if res.get("ok"):
                 reply = str(res.get("summary") or "Done.").strip()
                 self.say(reply[:500] if reply else "Done.")
