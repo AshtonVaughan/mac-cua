@@ -135,6 +135,7 @@ def train_policy(
     datasets_dir: Path = DEFAULT_DATASETS_DIR,
     models_dir: Path = DEFAULT_MODELS_DIR,
     episodes: list[str] | None = None,
+    include_failed: bool = False,
     epochs: int = 80,
     batch_size: int = 32,
     lr: float = 2e-3,
@@ -145,7 +146,7 @@ def train_policy(
     np.random.seed(seed)
     mx.random.seed(seed)
 
-    ds = load_dataset(datasets_dir=datasets_dir, task_filter=task, episode_ids=episodes)
+    ds = load_dataset(datasets_dir=datasets_dir, task_filter=task, episode_ids=episodes, include_failed=include_failed)
     n = ds.size
     perm = np.random.permutation(n)
     if n >= 10:
@@ -246,6 +247,8 @@ def main() -> int:
     ap.add_argument("--datasets-dir", default=str(DEFAULT_DATASETS_DIR))
     ap.add_argument("--models-dir", default=str(DEFAULT_MODELS_DIR))
     ap.add_argument("--episodes", nargs="*", default=None)
+    ap.add_argument("--include-failed", action="store_true",
+                    help="Train on pilot runs that ended without success too (default: successful episodes only)")
     ap.add_argument("--epochs", type=int, default=80)
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=2e-3)
@@ -258,6 +261,7 @@ def main() -> int:
         datasets_dir=Path(args.datasets_dir),
         models_dir=Path(args.models_dir),
         episodes=args.episodes,
+        include_failed=args.include_failed,
         epochs=args.epochs,
         batch_size=args.batch_size,
         lr=args.lr,

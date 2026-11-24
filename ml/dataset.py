@@ -97,6 +97,7 @@ def discover_episodes(
     datasets_dir: Path = DEFAULT_DATASETS_DIR,
     task_filter: str | None = None,
     episode_ids: list[str] | None = None,
+    include_failed: bool = False,
 ) -> list[Path]:
     if not datasets_dir.is_dir():
         return []
@@ -111,6 +112,17 @@ def discover_episodes(
             continue
         if wanted and entry.name not in wanted:
             continue
+        if not include_failed:
+            # Pilot-recorded episodes mark meta.ok — a failed run's trajectory
+            # teaches flailing, so exclude it from imitation data by default.
+            # Episodes with no "ok" key (ShadowRecorder demos) stay.
+            meta_file = entry / "meta.json"
+            if meta_file.is_file():
+                try:
+                    if json.loads(meta_file.read_text()).get("ok") is False:
+                        continue
+                except Exception:
+                    pass
         if task_sub:
             meta_file = entry / "meta.json"
             task_val = entry.name.lower()
@@ -132,8 +144,9 @@ def load_dataset(
     episode_ids: list[str] | None = None,
     target_rows: int | None = None,
     target_cols: int | None = None,
+    include_failed: bool = False,
 ) -> EpisodeDataset:
-    ep_dirs = discover_episodes(datasets_dir, task_filter=task_filter, episode_ids=episode_ids)
+    ep_dirs = discover_episodes(datasets_dir, task_filter=task_filter, episode_ids=episode_ids, include_failed=include_failed)
     if not ep_dirs:
         raise ValueError(f"No recorded episodes found in {datasets_dir} (task_filter={task_filter!r})")
 
