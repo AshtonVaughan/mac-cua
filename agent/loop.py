@@ -80,6 +80,7 @@ Respond with STRICTLY ONE valid JSON object (no markdown fences, no extra prose)
 - {"thought": "...", "action": "batch", "actions": [{"op": "key", "combo": "escape"}, {"op": "type", "text": "7*6", "press_enter": true}]}
 - {"thought": "...", "action": "wait", "ms": 400}
 - {"thought": "...", "action": "wait_for_change", "timeout_ms": 4000, "min_delta": 0.015}
+- {"thought": "...", "action": "teach_icon", "label": "submit-btn", "ref": "u12"}
 - {"thought": "...", "action": "done", "summary": "What was accomplished + evidence"}
 """
 
@@ -749,6 +750,15 @@ def run_agent_task(
                     ms = max(50, min(5000, int(act.get("ms", 400))))
                     time.sleep(ms / 1000.0)
                     exec_res = {"slept_ms": ms}
+                elif atype == "teach_icon":
+                    if not act.get("label"):
+                        exec_res = {"error": "teach_icon requires 'label'"}
+                    else:
+                        tk2: dict[str, Any] = {"label": str(act["label"])}
+                        for k in ("id", "ref", "cell", "x", "y", "size"):
+                            if k in act and act[k] is not None:
+                                tk2[k] = act[k]
+                        exec_res = mac.rpc("teach_icon", tk2)
                 elif atype == "wait_for_change":
                     wk: dict[str, Any] = {"timeout_ms": max(200, min(15000, int(act.get("timeout_ms", 4000))))}
                     if act.get("min_delta") is not None:

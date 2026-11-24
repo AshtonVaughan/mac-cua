@@ -97,9 +97,11 @@ await mac.clickAndVerify({ ref: "u1" });
 await mac.close();
 ```
 
-### Universal MCP Server (18 Tools)
+### Universal MCP Server (19 Tools)
 Install into `~/.omp/agent/mcp.json` and Claude Desktop via `mac-cua mcp-install` (or print config via `mac-cua mcp-config`):
-`cua_status`, `cua_observe`, `cua_apps`, `cua_focus`, `cua_click`, `cua_click_and_verify`, `cua_move`, `cua_mouse_hold`, `cua_drag`, `cua_scroll`, `cua_type`, `cua_key`, `cua_clipboard`, `cua_wait_for_change`, `cua_batch`, `cua_kill_switch`, `cua_teach_icon`, `cua_record`.
+`cua_status`, `cua_observe`, `cua_apps`, `cua_focus`, `cua_click`, `cua_click_and_verify`, `cua_move`, `cua_mouse_hold`, `cua_drag`, `cua_scroll`, `cua_type`, `cua_key`, `cua_clipboard`, `cua_wait_for_change`, `cua_batch`, `cua_kill_switch`, `cua_teach_icon`, `cua_task`, `cua_record`.
+
+`cua_task` hands the resident **pilot** a natural-language goal — it runs the full observe→plan→act→verify agent loop (plan tracking, stuck detection + recovery, strict completion verifier) and returns `ok`, `stop_reason`, `steps`, `summary`, `plan`, and the full trace. Any MCP client can delegate whole tasks instead of driving clicks itself.
 
 ### Cloud Autonomous Agent Loop
 Store credentials in `~/.mac-cua/.env` (`chmod 600`) or export in your shell:
@@ -130,7 +132,7 @@ mac-cua run-policy --model my_policy --max-steps 20 --live    # Live closed-loop
 
 ## Test Suites
 ```bash
-.venv/bin/python tests/test_all.py         # Core daemon, Python/Node SDKs, 18-tool MCP, live Calculator
+.venv/bin/python tests/test_all.py         # Core daemon, Python/Node SDKs, 19-tool MCP, live Calculator
 .venv/bin/python tests/gauntlet_test.py    # 7-stage adversarial gauntlet (zero-AX canvas, endurance, MLX, WS, live cloud agent)
 .venv/bin/python tests/benchmark_suite.py  # Statistical latency, accuracy & memory benchmark
 ```

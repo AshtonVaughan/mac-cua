@@ -239,6 +239,29 @@ TOOLS = [
         },
     },
     {
+        "name": "cua_task",
+        "description": (
+            "Hand the resident pilot a natural-language goal ('open Calculator and compute (84+16)*7, copy the result'). "
+            "It runs an observe->plan->act->verify loop with plan tracking, stuck detection + recovery coaching, and a "
+            "strict completion verifier. Returns ok, stop_reason, steps, summary, plan and the full action trace."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["goal"],
+            "properties": {
+                "goal": {"type": "string"},
+                "provider": {"type": "string", "default": "auto"},
+                "model": {"type": "string"},
+                "mode": {"type": "string", "enum": ["fast", "tiled", "accurate", "dense"], "default": "fast"},
+                "max_steps": {"type": "integer", "default": 25},
+                "vision": {"type": "boolean", "default": False},
+                "no_verify": {"type": "boolean", "default": False},
+                "no_reflect": {"type": "boolean", "default": False},
+                "status_file": {"type": "string", "description": "Optional path for live JSON status while the task runs."},
+            },
+        },
+    },
+    {
         "name": "cua_record",
         "description": "Control the passive CGEventTap Shadow Demonstration Recorder for MLX behavioral cloning datasets.",
         "inputSchema": {
@@ -270,6 +293,23 @@ TOOL_TO_RPC = {
 
 
 def dispatch(name: str, args: dict):
+    if name == "cua_task":
+        agent_dir = Path(__file__).resolve().parent.parent / "agent"
+        if str(agent_dir) not in sys.path:
+            sys.path.insert(0, str(agent_dir))
+        from loop import run_agent_task  # noqa: E402
+
+        return run_agent_task(
+            str(args["goal"]),
+            provider=str(args.get("provider") or "auto"),
+            model=args.get("model"),
+            mode=str(args.get("mode") or "fast"),
+            max_steps=max(1, min(100, int(args.get("max_steps", 25)))),
+            vision=bool(args.get("vision", False)),
+            status_file=Path(str(args["status_file"])) if args.get("status_file") else None,
+            verify_done=not args.get("no_verify", False),
+            reflect=not args.get("no_reflect", False),
+        )
     if name == "cua_teach_icon":
         act = args.get("action", "teach")
         if act == "list":
