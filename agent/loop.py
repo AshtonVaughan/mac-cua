@@ -662,6 +662,7 @@ def run_agent_task(
     # as a Shadow Recorder episode, so successful runs become MLX training data.
     record = record_dir is not None
     recorded_steps: list[dict[str, Any]] = []
+    run_error = ""
 
     def record_step(act: dict[str, Any], exec_res: Any, obs: dict[str, Any], atype: str) -> None:
         if not record:
@@ -782,6 +783,8 @@ def run_agent_task(
                 last_exc: Exception | None = None
                 retry_msgs = list(turn_msgs)
                 for attempt in range(3):
+                    if deadline is not None and time.time() > deadline:
+                        break  # no more provider calls once the budget is gone
                     try:
                         raw_reply = llm(retry_msgs, image_b64=img_b64 if attempt == 0 else None)
                         act = extract_json_action(raw_reply)
@@ -795,10 +798,20 @@ def run_agent_task(
                         time.sleep(0.6 * (attempt + 1))
                 if act is None:
                     exc = last_exc or RuntimeError("llm failed")
-                    stop_reason = f"llm_error: {exc}"
+                    if deadline is not None and time.time() > deadline:
+                        stop_reason = "timeout"
+                    else:
+                        stop_reason = f"llm_error: {exc}"
+                        run_error = str(exc)
                     write_status(False, str(exc))
-                    return {"ok": False, "error": str(exc), "stop_reason": stop_reason, "steps": len(trace), "trace": trace}
+                    break
             llm_ms = round((time.perf_counter() - t_llm0) * 1000, 1)
+
+            # The budget may have been consumed inside the LLM call — never
+            # execute a desktop action after the deadline.
+            if deadline is not None and time.time() > deadline:
+                stop_reason = "timeout"
+                break
 
             if isinstance(act.get("plan"), list):
                 plan = [str(p)[:120] for p in act["plan"]][:12]
@@ -975,6 +988,7 @@ def run_agent_task(
         "summary": summary,
         "plan": plan,
         "steps": len(trace),
+        "error": run_error,
         "elapsed_s": round(time.time() - t_start, 2),
         "diagnostics": {
             "stuck_events": stuck_events,
