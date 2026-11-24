@@ -78,9 +78,16 @@ def main() -> int:
         print("\n=== 2. Live Actuation Test (Calculator.app: click, batch, type, hold, clipboard, wait_for_change) ===")
         # macOS 26 Calculator restores its last expression/UI on relaunch — kill
         # saved state so the test starts from a clean "0" keypad every run.
+        # Wait for the process to actually exit first: a dying Calculator
+        # REWRITES its saved state on termination, so deleting it while the
+        # process is still alive lets the old expression come straight back.
         subprocess.run(["killall", "Calculator"], stderr=subprocess.DEVNULL, check=False)
+        for _ in range(30):
+            if subprocess.run(["pgrep", "-x", "Calculator"], capture_output=True).returncode != 0:
+                break
+            time.sleep(0.1)
         shutil.rmtree(Path.home() / "Library/Saved Application State/com.apple.calculator.savedState", ignore_errors=True)
-        time.sleep(0.4)
+        time.sleep(0.3)
         f_calc = mac.focus("Calculator", launch=True)
         time.sleep(1.0 if f_calc.get("launched") else 0.5)
         mac.focus("Calculator")
@@ -90,35 +97,47 @@ def main() -> int:
             mac.focus("Calculator")
             time.sleep(0.15)
         time.sleep(0.3)
-        c_obs = mac.observe(mode="fast", app="Calculator")
-        by_lbl = {e["label"].lower(): e["ref"] for e in c_obs["elements"]}
-        assert "7" in by_lbl and "multiply" in by_lbl and "6" in by_lbl and "equals" in by_lbl, sorted(by_lbl.keys())
 
-        # Speculative batch with assert_app + AXPress clicks (7 * 6 = 42)
-        clear_ref = by_lbl.get("all clear") or by_lbl.get("clear")
-        clear_steps = ([{"op": "click", "ref": clear_ref}, {"op": "sleep", "ms": 80}] if clear_ref else []) + [
-            {"op": "key", "combo": "escape"},
-            {"op": "sleep", "ms": 60},
-            {"op": "key", "combo": "escape"},
-            {"op": "sleep", "ms": 80},
-        ]
-        batch_res = mac.batch([
-            {"op": "assert_app", "app": "Calculator"},
-            *clear_steps,
-            {"op": "click", "ref": by_lbl["7"]},
-            {"op": "sleep", "ms": 50},
-            {"op": "click", "ref": by_lbl["multiply"]},
-            {"op": "sleep", "ms": 50},
-            {"op": "click", "ref": by_lbl["6"]},
-            {"op": "sleep", "ms": 50},
-            {"op": "click", "ref": by_lbl["equals"]},
-            {"op": "sleep", "ms": 140},
-        ])
-        assert batch_res["ok"] is True, batch_res
-        mac.clipboard_set("sentinel")
-        mac.key("cmd+c")
-        time.sleep(0.15)
-        assert "42" in mac.clipboard_get(), f"Expected 42, got {mac.clipboard_get()!r}"
+        # Speculative batch with assert_app + AXPress clicks (7 * 6 = 42).
+        # macOS's state-restoration daemon rewrites Calculator's savedState
+        # asynchronously AFTER the process exits, so a restored expression can
+        # still land after the pgrep wait — retry the entry with a fresh
+        # observe (fresh refs) until the display actually reads 42.
+        got = ""
+        for _attempt in range(3):
+            c_obs = mac.observe(mode="fast", app="Calculator")
+            by_lbl = {e["label"].lower(): e["ref"] for e in c_obs["elements"]}
+            assert "7" in by_lbl and "multiply" in by_lbl and "6" in by_lbl and "equals" in by_lbl, sorted(by_lbl.keys())
+            clear_ref = by_lbl.get("all clear") or by_lbl.get("clear")
+            clear_steps = ([{"op": "click", "ref": clear_ref}, {"op": "sleep", "ms": 80}] if clear_ref else []) + [
+                {"op": "key", "combo": "escape"},
+                {"op": "sleep", "ms": 60},
+                {"op": "key", "combo": "escape"},
+                {"op": "sleep", "ms": 80},
+            ]
+            batch_res = mac.batch([
+                {"op": "assert_app", "app": "Calculator"},
+                *clear_steps,
+                {"op": "click", "ref": by_lbl["7"]},
+                {"op": "sleep", "ms": 50},
+                {"op": "click", "ref": by_lbl["multiply"]},
+                {"op": "sleep", "ms": 50},
+                {"op": "click", "ref": by_lbl["6"]},
+                {"op": "sleep", "ms": 50},
+                {"op": "click", "ref": by_lbl["equals"]},
+                {"op": "sleep", "ms": 140},
+            ])
+            assert batch_res["ok"] is True, batch_res
+            mac.clipboard_set("sentinel")
+            mac.key("cmd+c")
+            time.sleep(0.15)
+            got = mac.clipboard_get()
+            if "42" in got:
+                break
+            # Clear again outside the batch in case restoration landed late.
+            mac.key("escape")
+            time.sleep(0.3)
+        assert "42" in got, f"Expected 42, got {got!r}"
         print("  [PASS] Batch + assert_app + @uN AXPress clicks (7 * 6 = 42)")
 
         # Live hardware keycode typing + press_enter + smooth move + clipboard
@@ -169,8 +188,11 @@ def main() -> int:
             mcp.stdin.flush()
             resp = json.loads(mcp.stdout.readline())
             if m == "tools/list":
-                tcount = len(resp["result"]["tools"])
-                assert tcount == 18, tcount
+                names = {t["name"] for t in resp["result"]["tools"]}
+                tcount = len(names)
+                for want in ("cua_status", "cua_observe", "cua_click", "cua_task", "cua_record", "cua_kill_switch"):
+                    assert want in names, f"missing MCP tool {want}"
+                assert tcount == 19, tcount
             elif m == "tools/call" and p["name"] == "cua_observe":
                 odata = json.loads(resp["result"]["content"][0]["text"])
                 assert odata["count"] > 0
