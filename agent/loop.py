@@ -123,6 +123,27 @@ def screen_unchanged(obs: dict[str, Any], prev_elems: set[str] | None, prev_app:
     return jaccard(signature_set(obs), prev_elems) >= 0.90
 
 
+def task_touched_clipboard(trace: list[dict[str, Any]], goal: str) -> bool:
+    """Only relevant clipboard content may be sent to a cloud verifier — never
+    unrelated text the user copied before the task."""
+    if re.search(r"clipboard|copy|paste", goal, re.IGNORECASE):
+        return True
+    combos = ("cmd+c", "cmd+v", "cmd+x")
+    for t in trace:
+        act = t.get("action") or {}
+        if act.get("action") in ("clipboard_get", "clipboard_set"):
+            return True
+        if any(c in str(act.get("combo") or "").lower() for c in combos):
+            return True
+        for sub in act.get("actions") or []:
+            if isinstance(sub, dict):
+                if sub.get("op") in ("clipboard_get", "clipboard_set"):
+                    return True
+                if any(c in str(sub.get("combo") or "").lower() for c in combos):
+                    return True
+    return False
+
+
 def compact_trace(trace: list[dict[str, Any]], n: int = 6) -> str:
     lines = []
     for t in trace[-n:]:
@@ -585,8 +606,10 @@ def run_agent_task(
                     if verify_done and mock_plan is None and verify_rejections < 2:
                         try:
                             obs2 = mac.observe(mode="fast")
+                            clip = ""
                             try:
-                                clip = mac.clipboard_get()
+                                if task_touched_clipboard(trace, goal):
+                                    clip = mac.clipboard_get()
                             except Exception:
                                 clip = ""
                             raw_v = llm(
